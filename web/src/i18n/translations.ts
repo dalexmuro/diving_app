@@ -309,6 +309,9 @@ export const TRANSLATIONS = {
     importSummaryImported: 'importadas',
     importSummarySkipped: 'ya existentes',
     importSummaryErrors: 'con error',
+    importHowToExport: 'Cómo exportar',
+    importHelpTitle: 'Cómo exportar desde',
+    importHelpClose: 'Cerrar instrucciones',
   },
   fr: {
     appTitle: 'Journal de plongée',
@@ -618,6 +621,9 @@ export const TRANSLATIONS = {
     importSummaryImported: 'importées',
     importSummarySkipped: 'déjà existantes',
     importSummaryErrors: 'en erreur',
+    importHowToExport: 'Comment exporter',
+    importHelpTitle: 'Comment exporter depuis',
+    importHelpClose: 'Fermer les instructions',
   },
 } as const;
 
