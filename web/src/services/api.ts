@@ -525,4 +525,34 @@ export const apiClient = {
   async syncSuunto(): Promise<{ imported: number; skipped: number }> {
     return apiJson('/api/sync/suunto', { method: 'POST' });
   },
+
+  async importDiveFile(
+    file: File,
+    brand: string,
+  ): Promise<{ ok: boolean; imported: number; skipped: number; totalParsed: number }> {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('brand', brand);
+    const res = await fetch('/api/dives/import-file', {
+      method: 'POST',
+      credentials: 'include',
+      body: form,
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      imported?: number;
+      skipped?: number;
+      totalParsed?: number;
+      error?: string;
+    };
+    if (!res.ok) {
+      throw new Error(data.error || `Import failed (${res.status})`);
+    }
+    return {
+      ok: Boolean(data.ok),
+      imported: data.imported ?? 0,
+      skipped: data.skipped ?? 0,
+      totalParsed: data.totalParsed ?? 0,
+    };
+  },
 };

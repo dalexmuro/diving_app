@@ -6,6 +6,7 @@ import {
   type UserSettingsRecord,
 } from '../db/repository';
 import { parseSuuntoFit } from '../fit/parser';
+import { parseUddfOrSmlDives } from '../fit/uddfParser';
 import {
   type AuthEnv,
   OAUTH_STATE_COOKIE_NAME,
@@ -181,6 +182,64 @@ export async function handleApiRoutes(params: {
       return Response.json({ ok: true, created: res.created, dive }, { status: res.created ? 201 : 200 });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Invalid FIT file';
+      return Response.json({ error: message }, { status: 400 });
+    }
+  }
+
+  // --- Multi-Format Dive File Import (.fit, .uddf, .xml, .sml) ---
+  if (method === 'POST' && path === '/api/dives/import-file') {
+    const contentType = request.headers.get('Content-Type') || '';
+    if (!contentType.includes('multipart/form-data')) {
+      return Response.json({ error: 'Expected multipart/form-data' }, { status: 400 });
+    }
+    const form = await request.formData();
+    const file = form.get('file');
+    const brandRaw = form.get('brand');
+    const brand = typeof brandRaw === 'string' && brandRaw.trim() ? brandRaw.trim() : null;
+    if (!(file instanceof File)) {
+      return Response.json({ error: 'Missing file' }, { status: 400 });
+    }
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (bytes.byteLength === 0) {
+      return Response.json({ error: 'Empty file' }, { status: 400 });
+    }
+    const lowerName = file.name.toLowerCase();
+    try {
+      if (lowerName.endsWith('.fit')) {
+        const res = await ingestFitBytes({ repo, bucket, fitBytes: bytes });
+        return Response.json(
+          {
+            ok: true,
+            imported: res.created ? 1 : 0,
+            skipped: res.created ? 0 : 1,
+            totalParsed: 1,
+            diveIds: [res.diveId],
+          },
+          { status: res.created ? 201 : 200 },
+        );
+      }
+      if (lowerName.endsWith('.uddf') || lowerName.endsWith('.xml') || lowerName.endsWith('.sml')) {
+        const dives = await parseUddfOrSmlDives(bytes, file.name, brand);
+        const ext = lowerName.endsWith('.sml') ? 'sml' : lowerName.endsWith('.uddf') ? 'uddf' : 'xml';
+        const r2Key = `imports/${ext}/${dives[0].fitHash}.${ext}`;
+        await bucket.put(r2Key, bytes, { httpMetadata: { contentType: 'application/xml' } });
+        let imported = 0;
+        let skipped = 0;
+        const diveIds: string[] = [];
+        for (const parsed of dives) {
+          const res = await repo.upsertFromTelemetry({ parsed, fitR2Key: r2Key });
+          diveIds.push(res.diveId);
+          if (res.created) imported++;
+          else skipped++;
+        }
+        return Response.json(
+          { ok: true, imported, skipped, totalParsed: dives.length, diveIds },
+          { status: imported > 0 ? 201 : 200 },
+        );
+      }
+      return Response.json({ error: `Unsupported file format: ${file.name}` }, { status: 400 });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to parse dive file';
       return Response.json({ error: message }, { status: 400 });
     }
   }
