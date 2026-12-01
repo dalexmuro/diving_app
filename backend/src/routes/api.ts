@@ -1,5 +1,10 @@
 import { renderSVG } from 'uqr';
 import {
+  type AuthRepository,
+  DEFAULT_OWNER_ID,
+  type UserRole,
+} from '../db/authRepo';
+import {
   type AppRepository,
   type DivePatch,
   type DiverProfileRecord,
@@ -55,10 +60,12 @@ export async function handleApiRoutes(params: {
   request: Request;
   env: FullBackendEnv;
   repo: AppRepository;
+  authRepo?: AuthRepository;
+  repoForUser?: (userId: string) => AppRepository;
   bucket: R2Archiver;
   fetcher?: FetchLike;
 }): Promise<Response | null> {
-  const { request, env, repo, bucket, fetcher = fetch } = params;
+  const { request, env, repo: defaultRepo, authRepo, repoForUser, bucket, fetcher = fetch } = params;
   const url = new URL(request.url);
   const path = url.pathname;
   const method = request.method;
@@ -76,7 +83,7 @@ export async function handleApiRoutes(params: {
     }
     const body = (await request.json().catch(() => ({}))) as { workoutKey?: string };
     const result = await syncSuuntoWorkouts({
-      repo,
+      repo: defaultRepo,
       bucket,
       env,
       workoutKeyFilter: body.workoutKey,
@@ -87,8 +94,79 @@ export async function handleApiRoutes(params: {
 
   if (!path.startsWith('/api/')) return null;
 
-  const authCheck = await requireAuth(request, env);
+  const authCheck = await requireAuth(request, env, authRepo);
   if ('response' in authCheck) return authCheck.response;
+  const { session } = authCheck;
+  const repo = repoForUser ? repoForUser(session.userId) : defaultRepo;
+  const r2Prefix = `users/${session.userId}`;
+
+  // --- Admin User Management (admin role only) ---
+  if (path === '/api/admin/users' || path.startsWith('/api/admin/users/')) {
+    if (session.role !== 'admin') {
+      return Response.json({ error: 'Forbidden: admin access required' }, { status: 403 });
+    }
+    if (!authRepo) {
+      return Response.json({ error: 'User management unavailable' }, { status: 500 });
+    }
+
+    if (method === 'GET' && path === '/api/admin/users') {
+      await authRepo.ensureOwnerUser(env.APP_USER_EMAIL);
+      const users = await authRepo.listUsers();
+      return Response.json({ users });
+    }
+
+    if (method === 'POST' && path === '/api/admin/users') {
+      const body = (await request.json().catch(() => null)) as {
+        email?: string;
+        display_name?: string | null;
+        role?: UserRole;
+      } | null;
+      const rawEmail = body?.email?.trim().toLowerCase() ?? '';
+      if (!rawEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+        return Response.json({ error: 'Valid email is required' }, { status: 400 });
+      }
+      const user = await authRepo.createUser({
+        email: rawEmail,
+        display_name: body?.display_name ?? null,
+        role: body?.role === 'admin' ? 'admin' : 'user',
+      });
+      return Response.json({ user }, { status: 201 });
+    }
+
+    const userIdMatch = path.match(/^\/api\/admin\/users\/([^/]+)$/);
+    if (userIdMatch) {
+      const targetId = decodeURIComponent(userIdMatch[1]);
+      if (method === 'PATCH') {
+        const body = (await request.json().catch(() => null)) as {
+          active?: boolean | number;
+          display_name?: string | null;
+          role?: UserRole;
+        } | null;
+        if (!body) return Response.json({ error: 'Invalid JSON body' }, { status: 400 });
+        if (targetId === DEFAULT_OWNER_ID && (body.active === false || body.active === 0 || body.role === 'user')) {
+          return Response.json({ error: 'Cannot deactivate or demote owner account' }, { status: 400 });
+        }
+        const updated = await authRepo.updateUser(targetId, {
+          active:
+            body.active !== undefined ? (body.active ? 1 : 0) : undefined,
+          display_name: body.display_name,
+          role: body.role,
+        });
+        return updated
+          ? Response.json({ user: updated })
+          : Response.json({ error: 'User not found' }, { status: 404 });
+      }
+      if (method === 'DELETE') {
+        if (targetId === DEFAULT_OWNER_ID) {
+          return Response.json({ error: 'Cannot delete owner account' }, { status: 400 });
+        }
+        const deleted = await authRepo.deleteUser(targetId);
+        return deleted
+          ? Response.json({ ok: true })
+          : Response.json({ error: 'User not found' }, { status: 404 });
+      }
+    }
+  }
 
   // --- Suunto OAuth & Sync ---
   if (method === 'GET' && path === '/api/suunto/status') {
@@ -104,7 +182,13 @@ export async function handleApiRoutes(params: {
     crypto.getRandomValues(raw);
     const nonce = base64UrlEncode(raw);
     const stateJwt = await signJwt(
-      { sub: 'suunto_oauth', email: env.APP_USER_EMAIL, purpose: 'oauth_state', nonce },
+      {
+        sub: 'suunto_oauth',
+        userId: session.userId,
+        email: session.email,
+        purpose: 'oauth_state',
+        nonce,
+      },
       env.APP_JWT_SECRET,
       600,
     );
@@ -221,7 +305,7 @@ export async function handleApiRoutes(params: {
       if (lowerName.endsWith('.uddf') || lowerName.endsWith('.xml') || lowerName.endsWith('.sml')) {
         const dives = await parseUddfOrSmlDives(bytes, file.name, brand);
         const ext = lowerName.endsWith('.sml') ? 'sml' : lowerName.endsWith('.uddf') ? 'uddf' : 'xml';
-        const r2Key = `imports/${ext}/${dives[0].fitHash}.${ext}`;
+        const r2Key = `${r2Prefix}/imports/${ext}/${dives[0].fitHash}.${ext}`;
         await bucket.put(r2Key, bytes, { httpMetadata: { contentType: 'application/xml' } });
         let imported = 0;
         let skipped = 0;
@@ -259,7 +343,7 @@ export async function handleApiRoutes(params: {
     let fitR2Key: string | null = null;
     if (typeof body.fit_base64 === 'string' && body.fit_base64 && body.fit_hash) {
       const fitBytes = base64UrlDecode(body.fit_base64);
-      fitR2Key = `manual/${body.fit_hash}.fit`;
+      fitR2Key = `${r2Prefix}/manual/${body.fit_hash}.fit`;
       await bucket.put(fitR2Key, fitBytes);
     }
 
@@ -574,7 +658,7 @@ export async function handleApiRoutes(params: {
       if (pdfBytes.byteLength > 10 * 1024 * 1024) {
         return Response.json({ error: 'PDF exceeds 10 MB limit' }, { status: 400 });
       }
-      const key = `certs/${id}.pdf`;
+      const key = `${r2Prefix}/certs/${id}.pdf`;
       await bucket.put(key, pdfBytes, { httpMetadata: { contentType: 'application/pdf' } });
       const parsed = await parseFfessmAttestationPdf(pdfBytes).catch(() => null);
       const nextAgency = parsed?.structure
@@ -660,7 +744,7 @@ export async function handleApiRoutes(params: {
     const parsed = parseFfessmInfoHtml(html);
 
     // Regenerate official license QR SVG in R2 whenever syncing from FFESSM
-    const qrKey = 'profile/license-qr.svg';
+    const qrKey = `${r2Prefix}/profile/license-qr.svg`;
     const qrSvg = renderSVG(targetUrl, { border: 2 });
     await bucket.put(qrKey, new TextEncoder().encode(qrSvg), {
       httpMetadata: { contentType: 'image/svg+xml' },
@@ -780,7 +864,7 @@ export async function handleApiRoutes(params: {
       if (pdfBytes.byteLength > 10 * 1024 * 1024) {
         return Response.json({ error: 'PDF exceeds 10 MB limit' }, { status: 400 });
       }
-      const key = 'profile/license.pdf';
+      const key = `${r2Prefix}/profile/license.pdf`;
       await bucket.put(key, pdfBytes, { httpMetadata: { contentType: 'application/pdf' } });
       const profile = await repo.updateProfile({
         license_pdf_r2_key: key,

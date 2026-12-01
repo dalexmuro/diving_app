@@ -1,5 +1,6 @@
 import { offlineCache } from '../offline/cacheDb';
 import {
+  type AppUser,
   type Buddy,
   type Certification,
   type DiveCenter,
@@ -11,6 +12,7 @@ import {
   type DraftFitInit,
   type GearItem,
   type GlobalStats,
+  type UserRole,
   type UserSettings,
 } from '../types/domain';
 
@@ -67,7 +69,13 @@ export const apiClient = {
     }));
   },
 
-  async checkSession(): Promise<{ authenticated: boolean; email?: string; hasPasskey?: boolean }> {
+  async checkSession(): Promise<{
+    authenticated: boolean;
+    userId?: string;
+    email?: string;
+    role?: UserRole;
+    hasPasskey?: boolean;
+  }> {
     try {
       return await apiJson('/api/auth/me');
     } catch {
@@ -554,5 +562,33 @@ export const apiClient = {
       skipped: data.skipped ?? 0,
       totalParsed: data.totalParsed ?? 0,
     };
+  },
+
+  async listUsers(): Promise<AppUser[]> {
+    const res = await apiJson<{ users: AppUser[] }>('/api/admin/users');
+    return res.users;
+  },
+
+  async createUser(input: { email: string; display_name?: string }): Promise<AppUser> {
+    const res = await apiJson<{ user: AppUser }>('/api/admin/users', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return res.user;
+  },
+
+  async updateUser(
+    id: string,
+    patch: { active?: boolean; display_name?: string | null; role?: UserRole },
+  ): Promise<AppUser> {
+    const res = await apiJson<{ user: AppUser }>(`/api/admin/users/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+    return res.user;
+  },
+
+  async deleteUser(id: string): Promise<void> {
+    await apiJson(`/api/admin/users/${encodeURIComponent(id)}`, { method: 'DELETE' });
   },
 };

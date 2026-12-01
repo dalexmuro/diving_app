@@ -3,6 +3,7 @@ import { dirname, resolve } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { createD1AuthRepository } from '../src/db/authRepo';
 import { createD1Repository } from '../src/db/repository';
 import { signJwt } from '../src/middleware/auth';
 import { type FullBackendEnv, handleApiRoutes } from '../src/routes/api';
@@ -24,7 +25,9 @@ const migrationSql =
   '\n' +
   readFileSync(resolve(here, '../migrations/0007_diver_profile.sql'), 'utf8') +
   '\n' +
-  readFileSync(resolve(here, '../migrations/0008_ffessm_sync.sql'), 'utf8');
+  readFileSync(resolve(here, '../migrations/0008_ffessm_sync.sql'), 'utf8') +
+  '\n' +
+  readFileSync(resolve(here, '../migrations/0009_multi_user.sql'), 'utf8');
 
 const DUMMY_ENV: FullBackendEnv = {
   APP_JWT_SECRET: 'dummy_jwt_secret_for_api_tests',
@@ -431,5 +434,172 @@ describe('REST API, R2 archival, and non-destructive Suunto sync', () => {
     });
     expect(delRes?.status).toBe(200);
     expect((await repo.listDives()).length).toBe(0);
+  });
+
+  it('enforces strict multi-user data isolation and admin user lifecycle', async () => {
+    const db = createTestD1();
+    const authRepo = createD1AuthRepository(db);
+    const ownerRepo = createD1Repository(db, 'owner');
+    const repoForUser = (uid: string) => createD1Repository(db, uid);
+    const bucket = { put: async () => ({}) };
+
+    const ownerToken = await signJwt(
+      { sub: 'owner', userId: 'owner', email: DUMMY_ENV.APP_USER_EMAIL, role: 'admin', purpose: 'session' },
+      DUMMY_ENV.APP_JWT_SECRET,
+    );
+    const ownerHeaders = { Authorization: `Bearer ${ownerToken}` };
+
+    // 1. Owner creates a dive + buddy "Carlos"
+    const ownerDiveRes = await handleApiRoutes({
+      request: new Request('https://diving.example.com/api/dives', {
+        method: 'POST',
+        headers: { ...ownerHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          started_at: '2026-07-01T10:00:00Z',
+          duration_s: 2400,
+          max_depth_m: 22,
+          site_name: 'Owner Reef',
+          buddies: ['Carlos'],
+        }),
+      }),
+      env: DUMMY_ENV,
+      repo: ownerRepo,
+      authRepo,
+      repoForUser,
+      bucket,
+    });
+    expect(ownerDiveRes?.status).toBe(201);
+    const ownerDiveId = ((await ownerDiveRes!.json()) as { dive: { id: string } }).dive.id;
+
+    // 2. Owner invites User B via admin API
+    const inviteRes = await handleApiRoutes({
+      request: new Request('https://diving.example.com/api/admin/users', {
+        method: 'POST',
+        headers: { ...ownerHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'buddy@example.com', display_name: 'Buddy Diver' }),
+      }),
+      env: DUMMY_ENV,
+      repo: ownerRepo,
+      authRepo,
+      repoForUser,
+      bucket,
+    });
+    expect(inviteRes?.status).toBe(201);
+    const userB = ((await inviteRes!.json()) as { user: { id: string; email: string } }).user;
+
+    const userBToken = await signJwt(
+      { sub: userB.id, userId: userB.id, email: userB.email, role: 'user', purpose: 'session' },
+      DUMMY_ENV.APP_JWT_SECRET,
+    );
+    const userBHeaders = { Authorization: `Bearer ${userBToken}` };
+
+    // 3. User B is forbidden from admin endpoints
+    const forbiddenAdmin = await handleApiRoutes({
+      request: new Request('https://diving.example.com/api/admin/users', { headers: userBHeaders }),
+      env: DUMMY_ENV,
+      repo: ownerRepo,
+      authRepo,
+      repoForUser,
+      bucket,
+    });
+    expect(forbiddenAdmin?.status).toBe(403);
+
+    // 4. User B sees 0 dives and cannot read/edit/delete Owner's dive
+    const bList = await handleApiRoutes({
+      request: new Request('https://diving.example.com/api/dives', { headers: userBHeaders }),
+      env: DUMMY_ENV,
+      repo: ownerRepo,
+      authRepo,
+      repoForUser,
+      bucket,
+    });
+    expect(((await bList!.json()) as { dives: unknown[] }).dives).toHaveLength(0);
+
+    const bGetOwner = await handleApiRoutes({
+      request: new Request(`https://diving.example.com/api/dives/${ownerDiveId}`, { headers: userBHeaders }),
+      env: DUMMY_ENV,
+      repo: ownerRepo,
+      authRepo,
+      repoForUser,
+      bucket,
+    });
+    expect(bGetOwner?.status).toBe(404);
+
+    const bDeleteOwner = await handleApiRoutes({
+      request: new Request(`https://diving.example.com/api/dives/${ownerDiveId}`, {
+        method: 'DELETE',
+        headers: userBHeaders,
+      }),
+      env: DUMMY_ENV,
+      repo: ownerRepo,
+      authRepo,
+      repoForUser,
+      bucket,
+    });
+    expect(bDeleteOwner?.status).toBe(404);
+
+    // 5. User B creates their own dive with the SAME buddy name "Carlos" (per-user UNIQUE)
+    const bDiveRes = await handleApiRoutes({
+      request: new Request('https://diving.example.com/api/dives', {
+        method: 'POST',
+        headers: { ...userBHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          started_at: '2026-07-02T11:00:00Z',
+          duration_s: 1800,
+          max_depth_m: 15,
+          site_name: 'Buddy Cove',
+          buddies: ['Carlos'],
+        }),
+      }),
+      env: DUMMY_ENV,
+      repo: ownerRepo,
+      authRepo,
+      repoForUser,
+      bucket,
+    });
+    expect(bDiveRes?.status).toBe(201);
+    expect((await repoForUser(userB.id).listDives()).length).toBe(1);
+    expect((await ownerRepo.listDives()).length).toBe(1);
+
+    // 6. Owner deactivates User B -> User B is immediately blocked (401)
+    const disableRes = await handleApiRoutes({
+      request: new Request(`https://diving.example.com/api/admin/users/${userB.id}`, {
+        method: 'PATCH',
+        headers: { ...ownerHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ active: false }),
+      }),
+      env: DUMMY_ENV,
+      repo: ownerRepo,
+      authRepo,
+      repoForUser,
+      bucket,
+    });
+    expect(disableRes?.status).toBe(200);
+
+    const bBlocked = await handleApiRoutes({
+      request: new Request('https://diving.example.com/api/dives', { headers: userBHeaders }),
+      env: DUMMY_ENV,
+      repo: ownerRepo,
+      authRepo,
+      repoForUser,
+      bucket,
+    });
+    expect(bBlocked?.status).toBe(401);
+
+    // 7. Owner deletes User B -> User B data removed, Owner data intact
+    const delUserRes = await handleApiRoutes({
+      request: new Request(`https://diving.example.com/api/admin/users/${userB.id}`, {
+        method: 'DELETE',
+        headers: ownerHeaders,
+      }),
+      env: DUMMY_ENV,
+      repo: ownerRepo,
+      authRepo,
+      repoForUser,
+      bucket,
+    });
+    expect(delUserRes?.status).toBe(200);
+    expect((await repoForUser(userB.id).listDives()).length).toBe(0);
+    expect((await ownerRepo.listDives()).length).toBe(1);
   });
 });

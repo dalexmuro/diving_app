@@ -1,5 +1,6 @@
 import { type ParsedFitDive } from '../fit/parser';
 import { type TelemetrySample, calculateAverageSac, calculateDiveSac } from '../services/metrics';
+import { DEFAULT_OWNER_ID } from './authRepo';
 
 export type RatingScale = 'poor' | 'normal' | 'good' | 'excellent';
 export type WaterType = 'salt' | 'fresh' | 'pool';
@@ -269,10 +270,25 @@ function getSeasonFromIso(iso: string): 'winter' | 'spring' | 'summer' | 'autumn
   return 'autumn';
 }
 
-export function createD1Repository(db: D1Database) {
+export function createD1Repository(db: D1Database, userId: string = DEFAULT_OWNER_ID) {
+  async function resolveOwnedId(table: string, requestedId?: string): Promise<string> {
+    if (!requestedId) return crypto.randomUUID();
+    const row = await db
+      .prepare(`SELECT user_id FROM ${table} WHERE id = ? LIMIT 1`)
+      .bind(requestedId)
+      .first<{ user_id: string }>();
+    if (row && row.user_id !== userId) {
+      return crypto.randomUUID();
+    }
+    return requestedId;
+  }
+
   async function getNextLogNumber(): Promise<number> {
     const row = await db
-      .prepare('SELECT COALESCE(MAX(log_number), 0) AS max_num, COUNT(*) AS cnt FROM dives')
+      .prepare(
+        'SELECT COALESCE(MAX(log_number), 0) AS max_num, COUNT(*) AS cnt FROM dives WHERE user_id = ?',
+      )
+      .bind(userId)
       .first<{ max_num: number; cnt: number }>();
     return Math.max(row?.max_num ?? 0, row?.cnt ?? 0) + 1;
   }
@@ -285,8 +301,10 @@ export function createD1Repository(db: D1Database) {
   }): Promise<string> {
     const trimmed = params.name.trim();
     const existing = await db
-      .prepare('SELECT id, latitude, longitude, country FROM dive_sites WHERE LOWER(name) = LOWER(?) LIMIT 1')
-      .bind(trimmed)
+      .prepare(
+        'SELECT id, latitude, longitude, country FROM dive_sites WHERE user_id = ? AND LOWER(name) = LOWER(?) LIMIT 1',
+      )
+      .bind(userId, trimmed)
       .first<{ id: string; latitude: number | null; longitude: number | null; country: string | null }>();
     if (existing) {
       if (params.latitude !== undefined || params.longitude !== undefined || params.country !== undefined) {
@@ -297,13 +315,14 @@ export function createD1Repository(db: D1Database) {
                  longitude = COALESCE(?, longitude),
                  country = COALESCE(?, country),
                  updated_at = datetime('now')
-             WHERE id = ?`,
+             WHERE id = ? AND user_id = ?`,
           )
           .bind(
             params.latitude ?? null,
             params.longitude ?? null,
             params.country ?? null,
             existing.id,
+            userId,
           )
           .run();
       }
@@ -313,9 +332,16 @@ export function createD1Repository(db: D1Database) {
     const id = crypto.randomUUID();
     await db
       .prepare(
-        'INSERT INTO dive_sites (id, name, latitude, longitude, country) VALUES (?, ?, ?, ?, ?)',
+        'INSERT INTO dive_sites (id, user_id, name, latitude, longitude, country) VALUES (?, ?, ?, ?, ?, ?)',
       )
-      .bind(id, trimmed, params.latitude ?? null, params.longitude ?? null, params.country ?? null)
+      .bind(
+        id,
+        userId,
+        trimmed,
+        params.latitude ?? null,
+        params.longitude ?? null,
+        params.country ?? null,
+      )
       .run();
     return id;
   }
@@ -324,13 +350,13 @@ export function createD1Repository(db: D1Database) {
     if (typeof patch.computer_name === 'string' && patch.computer_name.trim()) {
       const cname = patch.computer_name.trim();
       const ex = await db
-        .prepare('SELECT id FROM dive_computers WHERE LOWER(name) = LOWER(?) LIMIT 1')
-        .bind(cname)
+        .prepare('SELECT id FROM dive_computers WHERE user_id = ? AND LOWER(name) = LOWER(?) LIMIT 1')
+        .bind(userId, cname)
         .first<{ id: string }>();
       if (!ex) {
         await db
-          .prepare('INSERT INTO dive_computers (id, name) VALUES (?, ?)')
-          .bind(crypto.randomUUID(), cname)
+          .prepare('INSERT INTO dive_computers (id, user_id, name) VALUES (?, ?, ?)')
+          .bind(crypto.randomUUID(), userId, cname)
           .run();
       }
     }
@@ -345,15 +371,15 @@ export function createD1Repository(db: D1Database) {
       const lng = typeof patch.dive_center_lng === 'number' ? patch.dive_center_lng : null;
 
       const ex = await db
-        .prepare('SELECT id FROM dive_centers WHERE LOWER(name) = LOWER(?) LIMIT 1')
-        .bind(centerName)
+        .prepare('SELECT id FROM dive_centers WHERE user_id = ? AND LOWER(name) = LOWER(?) LIMIT 1')
+        .bind(userId, centerName)
         .first<{ id: string }>();
       if (!ex) {
         await db
           .prepare(
-            'INSERT INTO dive_centers (id, name, location_text, latitude, longitude) VALUES (?, ?, ?, ?, ?)',
+            'INSERT INTO dive_centers (id, user_id, name, location_text, latitude, longitude) VALUES (?, ?, ?, ?, ?, ?)',
           )
-          .bind(crypto.randomUUID(), centerName, loc, lat, lng)
+          .bind(crypto.randomUUID(), userId, centerName, loc, lat, lng)
           .run();
       } else if (loc !== null || lat !== null || lng !== null) {
         await db
@@ -362,9 +388,9 @@ export function createD1Repository(db: D1Database) {
              SET location_text = COALESCE(?, location_text),
                  latitude = COALESCE(?, latitude),
                  longitude = COALESCE(?, longitude)
-             WHERE id = ?`,
+             WHERE id = ? AND user_id = ?`,
           )
-          .bind(loc, lat, lng, ex.id)
+          .bind(loc, lat, lng, ex.id, userId)
           .run();
       }
     }
@@ -382,13 +408,13 @@ export function createD1Repository(db: D1Database) {
     }
     for (const bName of buddyNames) {
       const ex = await db
-        .prepare('SELECT id FROM buddies WHERE LOWER(name) = LOWER(?) LIMIT 1')
-        .bind(bName)
+        .prepare('SELECT id FROM buddies WHERE user_id = ? AND LOWER(name) = LOWER(?) LIMIT 1')
+        .bind(userId, bName)
         .first<{ id: string }>();
       if (!ex) {
         await db
-          .prepare('INSERT INTO buddies (id, name) VALUES (?, ?)')
-          .bind(crypto.randomUUID(), bName)
+          .prepare('INSERT INTO buddies (id, user_id, name) VALUES (?, ?, ?)')
+          .bind(crypto.randomUUID(), userId, bName)
           .run();
       }
     }
@@ -398,13 +424,13 @@ export function createD1Repository(db: D1Database) {
         const gName = rawGear.trim();
         if (!gName) continue;
         const ex = await db
-          .prepare('SELECT id FROM gear_items WHERE LOWER(name) = LOWER(?) LIMIT 1')
-          .bind(gName)
+          .prepare('SELECT id FROM gear_items WHERE user_id = ? AND LOWER(name) = LOWER(?) LIMIT 1')
+          .bind(userId, gName)
           .first<{ id: string }>();
         if (!ex) {
           await db
-            .prepare('INSERT INTO gear_items (id, name, category) VALUES (?, ?, ?)')
-            .bind(crypto.randomUUID(), gName, 'gear')
+            .prepare('INSERT INTO gear_items (id, user_id, name, category) VALUES (?, ?, ?, ?)')
+            .bind(crypto.randomUUID(), userId, gName, 'gear')
             .run();
         }
       }
@@ -436,6 +462,8 @@ export function createD1Repository(db: D1Database) {
   }
 
   return {
+    userId,
+
     async listDives(): Promise<DiveRecord[]> {
       const { results } = await db
         .prepare(
@@ -445,9 +473,11 @@ export function createD1Repository(db: D1Database) {
                   s.longitude AS site_longitude,
                   s.country AS site_country
            FROM dives d
-           LEFT JOIN dive_sites s ON s.id = d.site_id
+           LEFT JOIN dive_sites s ON s.id = d.site_id AND s.user_id = d.user_id
+           WHERE d.user_id = ?
            ORDER BY d.started_at DESC`,
         )
+        .bind(userId)
         .all<DiveRecord>();
       return (results ?? []).map((d) => ({
         ...d,
@@ -464,10 +494,10 @@ export function createD1Repository(db: D1Database) {
                   s.longitude AS site_longitude,
                   s.country AS site_country
            FROM dives d
-           LEFT JOIN dive_sites s ON s.id = d.site_id
-           WHERE d.id = ?`,
+           LEFT JOIN dive_sites s ON s.id = d.site_id AND s.user_id = d.user_id
+           WHERE d.id = ? AND d.user_id = ?`,
         )
-        .bind(id)
+        .bind(id, userId)
         .first<DiveRecord>();
       if (!rawDive) return null;
       const dive: DiveRecord = {
@@ -514,8 +544,8 @@ export function createD1Repository(db: D1Database) {
 
     async hasWorkoutKey(workoutKey: string): Promise<boolean> {
       const row = await db
-        .prepare('SELECT id FROM dives WHERE suunto_workout_key = ? LIMIT 1')
-        .bind(workoutKey)
+        .prepare('SELECT id FROM dives WHERE user_id = ? AND suunto_workout_key = ? LIMIT 1')
+        .bind(userId, workoutKey)
         .first<{ id: string }>();
       return Boolean(row);
     },
@@ -530,14 +560,14 @@ export function createD1Repository(db: D1Database) {
       let existing: DiveRecord | null = null;
       if (suuntoWorkoutKey) {
         existing = await db
-          .prepare('SELECT * FROM dives WHERE suunto_workout_key = ? LIMIT 1')
-          .bind(suuntoWorkoutKey)
+          .prepare('SELECT * FROM dives WHERE user_id = ? AND suunto_workout_key = ? LIMIT 1')
+          .bind(userId, suuntoWorkoutKey)
           .first<DiveRecord>();
       }
       if (!existing && parsed.fitHash) {
         existing = await db
-          .prepare('SELECT * FROM dives WHERE fit_hash = ? LIMIT 1')
-          .bind(parsed.fitHash)
+          .prepare('SELECT * FROM dives WHERE user_id = ? AND fit_hash = ? LIMIT 1')
+          .bind(userId, parsed.fitHash)
           .first<DiveRecord>();
       }
 
@@ -547,9 +577,9 @@ export function createD1Repository(db: D1Database) {
             `UPDATE dives
              SET suunto_workout_key = COALESCE(suunto_workout_key, ?),
                  fit_r2_key = COALESCE(fit_r2_key, ?)
-             WHERE id = ?`,
+             WHERE id = ? AND user_id = ?`,
           )
-          .bind(suuntoWorkoutKey, fitR2Key, existing.id)
+          .bind(suuntoWorkoutKey, fitR2Key, existing.id, userId)
           .run();
         return { diveId: existing.id, created: false };
       }
@@ -566,16 +596,17 @@ export function createD1Repository(db: D1Database) {
       await db
         .prepare(
           `INSERT INTO dives (
-            id, suunto_workout_key, fit_hash, fit_r2_key,
+            id, user_id, suunto_workout_key, fit_hash, fit_r2_key,
             started_at, ended_at, duration_s, computer_name,
             dive_number_in_series, surface_time_s, log_number,
             max_depth_m, avg_depth_m, min_temp_c, avg_temp_c,
             gas_type, o2_pct, he_pct, gf_low, gf_high,
             start_pressure_bar, end_pressure_bar, site_id
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .bind(
           diveId,
+          userId,
           suuntoWorkoutKey,
           parsed.fitHash,
           fitR2Key,
@@ -608,8 +639,8 @@ export function createD1Repository(db: D1Database) {
     async createManualDive(patch: DivePatch): Promise<DiveDetail> {
       if (patch.fit_hash) {
         const dup = await db
-          .prepare('SELECT id FROM dives WHERE fit_hash = ? LIMIT 1')
-          .bind(patch.fit_hash)
+          .prepare('SELECT id FROM dives WHERE user_id = ? AND fit_hash = ? LIMIT 1')
+          .bind(userId, patch.fit_hash)
           .first<{ id: string }>();
         if (dup) {
           return (await this.updateDive(dup.id, patch))!;
@@ -618,6 +649,13 @@ export function createD1Repository(db: D1Database) {
 
       const id = crypto.randomUUID();
       let siteId = typeof patch.site_id === 'string' ? patch.site_id : null;
+      if (siteId) {
+        const ownedSite = await db
+          .prepare('SELECT id FROM dive_sites WHERE id = ? AND user_id = ? LIMIT 1')
+          .bind(siteId, userId)
+          .first<{ id: string }>();
+        if (!ownedSite) siteId = null;
+      }
       if (!siteId && typeof patch.site_name === 'string' && patch.site_name.trim()) {
         siteId = await findOrCreateSite({
           name: patch.site_name,
@@ -640,11 +678,12 @@ export function createD1Repository(db: D1Database) {
       await db
         .prepare(
           `INSERT INTO dives (
-            id, fit_hash, fit_r2_key, started_at, duration_s, max_depth_m, log_number, site_id, user_edited_fields_json
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '[]')`,
+            id, user_id, fit_hash, fit_r2_key, started_at, duration_s, max_depth_m, log_number, site_id, user_edited_fields_json
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '[]')`,
         )
         .bind(
           id,
+          userId,
           patch.fit_hash ?? null,
           patch.fit_r2_key ?? null,
           startedAt,
@@ -668,8 +707,8 @@ export function createD1Repository(db: D1Database) {
 
     async updateDive(id: string, patch: DivePatch): Promise<DiveDetail | null> {
       const current = await db
-        .prepare('SELECT * FROM dives WHERE id = ?')
-        .bind(id)
+        .prepare('SELECT * FROM dives WHERE id = ? AND user_id = ?')
+        .bind(id, userId)
         .first<DiveRecord>();
       if (!current) return null;
 
@@ -743,10 +782,10 @@ export function createD1Repository(db: D1Database) {
         sets.push('user_edited_fields_json = ?');
         values.push(JSON.stringify([...editedSet]));
         sets.push("updated_at = datetime('now')");
-        values.push(id);
+        values.push(id, userId);
 
         await db
-          .prepare(`UPDATE dives SET ${sets.join(', ')} WHERE id = ?`)
+          .prepare(`UPDATE dives SET ${sets.join(', ')} WHERE id = ? AND user_id = ?`)
           .bind(...values)
           .run();
       }
@@ -755,7 +794,10 @@ export function createD1Repository(db: D1Database) {
     },
 
     async deleteDive(id: string): Promise<boolean> {
-      const res = await db.prepare('DELETE FROM dives WHERE id = ?').bind(id).run();
+      const res = await db
+        .prepare('DELETE FROM dives WHERE id = ? AND user_id = ?')
+        .bind(id, userId)
+        .run();
       return (res.meta?.changes ?? 0) > 0;
     },
 
@@ -768,20 +810,22 @@ export function createD1Repository(db: D1Database) {
                   MAX(d.max_depth_m) AS max_depth_m,
                   MAX(d.started_at) AS last_dive_at
            FROM dive_sites s
-           LEFT JOIN dives d ON d.site_id = s.id
+           LEFT JOIN dives d ON d.site_id = s.id AND d.user_id = s.user_id
+           WHERE s.user_id = ?
            GROUP BY s.id
            ORDER BY dive_count DESC, s.name ASC`,
         )
+        .bind(userId)
         .all<DiveSiteRecord>();
       return results ?? [];
     },
 
     async upsertSite(input: Partial<DiveSiteRecord> & { name: string }): Promise<DiveSiteRecord> {
-      const id = input.id ?? crypto.randomUUID();
+      const id = await resolveOwnedId('dive_sites', input.id);
       await db
         .prepare(
-          `INSERT INTO dive_sites (id, name, latitude, longitude, country, notes)
-           VALUES (?, ?, ?, ?, ?, ?)
+          `INSERT INTO dive_sites (id, user_id, name, latitude, longitude, country, notes)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
              name = excluded.name,
              latitude = excluded.latitude,
@@ -792,6 +836,7 @@ export function createD1Repository(db: D1Database) {
         )
         .bind(
           id,
+          userId,
           input.name.trim(),
           input.latitude ?? null,
           input.longitude ?? null,
@@ -804,14 +849,18 @@ export function createD1Repository(db: D1Database) {
     },
 
     async deleteSite(id: string): Promise<boolean> {
-      const res = await db.prepare('DELETE FROM dive_sites WHERE id = ?').bind(id).run();
+      const res = await db
+        .prepare('DELETE FROM dive_sites WHERE id = ? AND user_id = ?')
+        .bind(id, userId)
+        .run();
       return (res.meta?.changes ?? 0) > 0;
     },
 
     // --- Dive Centers ---
     async listCenters(): Promise<DiveCenterRecord[]> {
       const { results } = await db
-        .prepare('SELECT * FROM dive_centers ORDER BY name ASC')
+        .prepare('SELECT * FROM dive_centers WHERE user_id = ? ORDER BY name ASC')
+        .bind(userId)
         .all<DiveCenterRecord>();
       return results ?? [];
     },
@@ -824,11 +873,11 @@ export function createD1Repository(db: D1Database) {
       longitude?: number | null;
       notes?: string | null;
     }): Promise<DiveCenterRecord> {
-      const id = input.id ?? crypto.randomUUID();
+      const id = await resolveOwnedId('dive_centers', input.id);
       await db
         .prepare(
-          `INSERT INTO dive_centers (id, name, location_text, latitude, longitude, notes)
-           VALUES (?, ?, ?, ?, ?, ?)
+          `INSERT INTO dive_centers (id, user_id, name, location_text, latitude, longitude, notes)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
              name = excluded.name,
              location_text = excluded.location_text,
@@ -838,6 +887,7 @@ export function createD1Repository(db: D1Database) {
         )
         .bind(
           id,
+          userId,
           input.name.trim(),
           input.location_text ?? null,
           input.latitude ?? null,
@@ -846,20 +896,24 @@ export function createD1Repository(db: D1Database) {
         )
         .run();
       return (await db
-        .prepare('SELECT * FROM dive_centers WHERE id = ?')
-        .bind(id)
+        .prepare('SELECT * FROM dive_centers WHERE id = ? AND user_id = ?')
+        .bind(id, userId)
         .first<DiveCenterRecord>())!;
     },
 
     async deleteCenter(id: string): Promise<boolean> {
-      const res = await db.prepare('DELETE FROM dive_centers WHERE id = ?').bind(id).run();
+      const res = await db
+        .prepare('DELETE FROM dive_centers WHERE id = ? AND user_id = ?')
+        .bind(id, userId)
+        .run();
       return (res.meta?.changes ?? 0) > 0;
     },
 
     // --- Buddies ---
     async listBuddies(): Promise<BuddyRecord[]> {
       const { results } = await db
-        .prepare('SELECT * FROM buddies ORDER BY name ASC')
+        .prepare('SELECT * FROM buddies WHERE user_id = ? ORDER BY name ASC')
+        .bind(userId)
         .all<BuddyRecord>();
       return results ?? [];
     },
@@ -869,32 +923,36 @@ export function createD1Repository(db: D1Database) {
       name: string;
       notes?: string | null;
     }): Promise<BuddyRecord> {
-      const id = input.id ?? crypto.randomUUID();
+      const id = await resolveOwnedId('buddies', input.id);
       await db
         .prepare(
-          `INSERT INTO buddies (id, name, notes)
-           VALUES (?, ?, ?)
+          `INSERT INTO buddies (id, user_id, name, notes)
+           VALUES (?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
              name = excluded.name,
              notes = excluded.notes`,
         )
-        .bind(id, input.name.trim(), input.notes ?? null)
+        .bind(id, userId, input.name.trim(), input.notes ?? null)
         .run();
       return (await db
-        .prepare('SELECT * FROM buddies WHERE id = ?')
-        .bind(id)
+        .prepare('SELECT * FROM buddies WHERE id = ? AND user_id = ?')
+        .bind(id, userId)
         .first<BuddyRecord>())!;
     },
 
     async deleteBuddy(id: string): Promise<boolean> {
-      const res = await db.prepare('DELETE FROM buddies WHERE id = ?').bind(id).run();
+      const res = await db
+        .prepare('DELETE FROM buddies WHERE id = ? AND user_id = ?')
+        .bind(id, userId)
+        .run();
       return (res.meta?.changes ?? 0) > 0;
     },
 
     // --- Dive Computers ---
     async listComputers(): Promise<DiveComputerRecord[]> {
       const { results } = await db
-        .prepare('SELECT * FROM dive_computers ORDER BY name ASC')
+        .prepare('SELECT * FROM dive_computers WHERE user_id = ? ORDER BY name ASC')
+        .bind(userId)
         .all<DiveComputerRecord>();
       return results ?? [];
     },
@@ -906,11 +964,11 @@ export function createD1Repository(db: D1Database) {
       model?: string | null;
       notes?: string | null;
     }): Promise<DiveComputerRecord> {
-      const id = input.id ?? crypto.randomUUID();
+      const id = await resolveOwnedId('dive_computers', input.id);
       await db
         .prepare(
-          `INSERT INTO dive_computers (id, name, brand, model, notes)
-           VALUES (?, ?, ?, ?, ?)
+          `INSERT INTO dive_computers (id, user_id, name, brand, model, notes)
+           VALUES (?, ?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
              name = excluded.name,
              brand = excluded.brand,
@@ -919,6 +977,7 @@ export function createD1Repository(db: D1Database) {
         )
         .bind(
           id,
+          userId,
           input.name.trim(),
           input.brand ?? null,
           input.model ?? null,
@@ -926,20 +985,24 @@ export function createD1Repository(db: D1Database) {
         )
         .run();
       return (await db
-        .prepare('SELECT * FROM dive_computers WHERE id = ?')
-        .bind(id)
+        .prepare('SELECT * FROM dive_computers WHERE id = ? AND user_id = ?')
+        .bind(id, userId)
         .first<DiveComputerRecord>())!;
     },
 
     async deleteComputer(id: string): Promise<boolean> {
-      const res = await db.prepare('DELETE FROM dive_computers WHERE id = ?').bind(id).run();
+      const res = await db
+        .prepare('DELETE FROM dive_computers WHERE id = ? AND user_id = ?')
+        .bind(id, userId)
+        .run();
       return (res.meta?.changes ?? 0) > 0;
     },
 
     // --- Gear (Name, Brand, Model, Notes) ---
     async listGear(): Promise<GearItemRecord[]> {
       const { results } = await db
-        .prepare('SELECT * FROM gear_items ORDER BY name ASC')
+        .prepare('SELECT * FROM gear_items WHERE user_id = ? ORDER BY name ASC')
+        .bind(userId)
         .all<GearItemRecord>();
       return results ?? [];
     },
@@ -953,15 +1016,15 @@ export function createD1Repository(db: D1Database) {
       brand_model?: string | null;
       notes?: string | null;
     }): Promise<GearItemRecord> {
-      const id = input.id ?? crypto.randomUUID();
+      const id = await resolveOwnedId('gear_items', input.id);
       const category = input.category?.trim() || 'gear';
       const brand = input.brand?.trim() || null;
       const model = input.model?.trim() || null;
       const combined = input.brand_model ?? ([brand, model].filter(Boolean).join(' ') || null);
       await db
         .prepare(
-          `INSERT INTO gear_items (id, name, category, brand, model, brand_model, notes)
-           VALUES (?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO gear_items (id, user_id, name, category, brand, model, brand_model, notes)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
              name = excluded.name,
              category = excluded.category,
@@ -970,23 +1033,27 @@ export function createD1Repository(db: D1Database) {
              brand_model = excluded.brand_model,
              notes = excluded.notes`,
         )
-        .bind(id, input.name.trim(), category, brand, model, combined, input.notes ?? null)
+        .bind(id, userId, input.name.trim(), category, brand, model, combined, input.notes ?? null)
         .run();
       return (await db
-        .prepare('SELECT * FROM gear_items WHERE id = ?')
-        .bind(id)
+        .prepare('SELECT * FROM gear_items WHERE id = ? AND user_id = ?')
+        .bind(id, userId)
         .first<GearItemRecord>())!;
     },
 
     async deleteGear(id: string): Promise<boolean> {
-      const res = await db.prepare('DELETE FROM gear_items WHERE id = ?').bind(id).run();
+      const res = await db
+        .prepare('DELETE FROM gear_items WHERE id = ? AND user_id = ?')
+        .bind(id, userId)
+        .run();
       return (res.meta?.changes ?? 0) > 0;
     },
 
     // --- Certifications ---
     async listCertifications(): Promise<CertificationRecord[]> {
       const { results } = await db
-        .prepare('SELECT * FROM certifications ORDER BY issued_date DESC, level ASC')
+        .prepare('SELECT * FROM certifications WHERE user_id = ? ORDER BY issued_date DESC, level ASC')
+        .bind(userId)
         .all<CertificationRecord>();
       return results ?? [];
     },
@@ -994,8 +1061,8 @@ export function createD1Repository(db: D1Database) {
     async getCertificationById(id: string): Promise<CertificationRecord | null> {
       return (
         (await db
-          .prepare('SELECT * FROM certifications WHERE id = ?')
-          .bind(id)
+          .prepare('SELECT * FROM certifications WHERE id = ? AND user_id = ?')
+          .bind(id, userId)
           .first<CertificationRecord>()) ?? null
       );
     },
@@ -1010,11 +1077,11 @@ export function createD1Repository(db: D1Database) {
       pdf_r2_key?: string | null;
       pdf_filename?: string | null;
     }): Promise<CertificationRecord> {
-      const id = input.id ?? crypto.randomUUID();
+      const id = await resolveOwnedId('certifications', input.id);
       await db
         .prepare(
-          `INSERT INTO certifications (id, agency, level, location, cert_number, issued_date, pdf_r2_key, pdf_filename)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO certifications (id, user_id, agency, level, location, cert_number, issued_date, pdf_r2_key, pdf_filename)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
              agency = excluded.agency,
              level = excluded.level,
@@ -1026,6 +1093,7 @@ export function createD1Repository(db: D1Database) {
         )
         .bind(
           id,
+          userId,
           input.agency.trim(),
           input.level.trim(),
           input.location?.trim() || null,
@@ -1036,8 +1104,8 @@ export function createD1Repository(db: D1Database) {
         )
         .run();
       return (await db
-        .prepare('SELECT * FROM certifications WHERE id = ?')
-        .bind(id)
+        .prepare('SELECT * FROM certifications WHERE id = ? AND user_id = ?')
+        .bind(id, userId)
         .first<CertificationRecord>())!;
     },
 
@@ -1047,19 +1115,22 @@ export function createD1Repository(db: D1Database) {
       pdfFilename: string | null,
     ): Promise<CertificationRecord | null> {
       await db
-        .prepare('UPDATE certifications SET pdf_r2_key = ?, pdf_filename = ? WHERE id = ?')
-        .bind(pdfR2Key, pdfFilename, id)
+        .prepare('UPDATE certifications SET pdf_r2_key = ?, pdf_filename = ? WHERE id = ? AND user_id = ?')
+        .bind(pdfR2Key, pdfFilename, id, userId)
         .run();
       return (
         (await db
-          .prepare('SELECT * FROM certifications WHERE id = ?')
-          .bind(id)
+          .prepare('SELECT * FROM certifications WHERE id = ? AND user_id = ?')
+          .bind(id, userId)
           .first<CertificationRecord>()) ?? null
       );
     },
 
     async deleteCertification(id: string): Promise<boolean> {
-      const res = await db.prepare('DELETE FROM certifications WHERE id = ?').bind(id).run();
+      const res = await db
+        .prepare('DELETE FROM certifications WHERE id = ? AND user_id = ?')
+        .bind(id, userId)
+        .run();
       return (res.meta?.changes ?? 0) > 0;
     },
 
@@ -1071,8 +1142,9 @@ export function createD1Repository(db: D1Database) {
                   license_category, insurance, insurance_valid_until, medical_cert_status,
                   valid_from, valid_until, license_pdf_r2_key, license_pdf_filename,
                   license_qr_r2_key, ffessm_info_url, last_synced_at
-           FROM diver_profile WHERE id = 1`,
+           FROM diver_profile WHERE user_id = ?`,
         )
+        .bind(userId)
         .first<DiverProfileRecord>();
       return (
         row ?? {
@@ -1136,12 +1208,12 @@ export function createD1Repository(db: D1Database) {
       await db
         .prepare(
           `INSERT INTO diver_profile (
-             id, full_name, birth_date, federation, license_number, club_name, club_number,
+             user_id, full_name, birth_date, federation, license_number, club_name, club_number,
              license_category, insurance, insurance_valid_until, medical_cert_status,
              valid_from, valid_until, license_pdf_r2_key, license_pdf_filename,
              license_qr_r2_key, ffessm_info_url, last_synced_at, updated_at
-           ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
-           ON CONFLICT(id) DO UPDATE SET
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+           ON CONFLICT(user_id) DO UPDATE SET
              full_name = excluded.full_name,
              birth_date = excluded.birth_date,
              federation = excluded.federation,
@@ -1162,6 +1234,7 @@ export function createD1Repository(db: D1Database) {
              updated_at = datetime('now')`,
         )
         .bind(
+          userId,
           next.full_name,
           next.birth_date,
           next.federation,
@@ -1187,7 +1260,8 @@ export function createD1Repository(db: D1Database) {
     // --- Settings & Suunto ---
     async getSettings(): Promise<UserSettingsRecord> {
       const row = await db
-        .prepare('SELECT language, unit_system, ascent_rate_limit_m_min FROM user_settings WHERE id = 1')
+        .prepare('SELECT language, unit_system, ascent_rate_limit_m_min FROM user_settings WHERE user_id = ?')
+        .bind(userId)
         .first<UserSettingsRecord>();
       return (
         row ?? {
@@ -1208,15 +1282,15 @@ export function createD1Repository(db: D1Database) {
       };
       await db
         .prepare(
-          `INSERT INTO user_settings (id, language, unit_system, ascent_rate_limit_m_min, updated_at)
-           VALUES (1, ?, ?, ?, datetime('now'))
-           ON CONFLICT(id) DO UPDATE SET
+          `INSERT INTO user_settings (user_id, language, unit_system, ascent_rate_limit_m_min, updated_at)
+           VALUES (?, ?, ?, ?, datetime('now'))
+           ON CONFLICT(user_id) DO UPDATE SET
              language = excluded.language,
              unit_system = excluded.unit_system,
              ascent_rate_limit_m_min = excluded.ascent_rate_limit_m_min,
              updated_at = datetime('now')`,
         )
-        .bind(next.language, next.unit_system, next.ascent_rate_limit_m_min)
+        .bind(userId, next.language, next.unit_system, next.ascent_rate_limit_m_min)
         .run();
       return next;
     },
@@ -1224,7 +1298,8 @@ export function createD1Repository(db: D1Database) {
     async getSuuntoTokens(): Promise<SuuntoTokenRecord | null> {
       return (
         (await db
-          .prepare('SELECT access_token, refresh_token, expires_at FROM suunto_tokens WHERE id = 1')
+          .prepare('SELECT access_token, refresh_token, expires_at FROM suunto_tokens WHERE user_id = ?')
+          .bind(userId)
           .first<SuuntoTokenRecord>()) ?? null
       );
     },
@@ -1232,20 +1307,20 @@ export function createD1Repository(db: D1Database) {
     async saveSuuntoTokens(tokens: SuuntoTokenRecord): Promise<void> {
       await db
         .prepare(
-          `INSERT INTO suunto_tokens (id, access_token, refresh_token, expires_at, updated_at)
-           VALUES (1, ?, ?, ?, datetime('now'))
-           ON CONFLICT(id) DO UPDATE SET
+          `INSERT INTO suunto_tokens (user_id, access_token, refresh_token, expires_at, updated_at)
+           VALUES (?, ?, ?, ?, datetime('now'))
+           ON CONFLICT(user_id) DO UPDATE SET
              access_token = excluded.access_token,
              refresh_token = excluded.refresh_token,
              expires_at = excluded.expires_at,
              updated_at = datetime('now')`,
         )
-        .bind(tokens.access_token, tokens.refresh_token, tokens.expires_at)
+        .bind(userId, tokens.access_token, tokens.refresh_token, tokens.expires_at)
         .run();
     },
 
     async clearSuuntoTokens(): Promise<void> {
-      await db.prepare('DELETE FROM suunto_tokens WHERE id = 1').run();
+      await db.prepare('DELETE FROM suunto_tokens WHERE user_id = ?').bind(userId).run();
     },
 
     async getGlobalStats(): Promise<GlobalStats> {

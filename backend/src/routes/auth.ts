@@ -1,4 +1,4 @@
-import { type AuthRepository } from '../db/authRepo';
+import { type AuthRepository, DEFAULT_OWNER_ID } from '../db/authRepo';
 import {
   type AuthEnv,
   OAUTH_STATE_COOKIE_NAME,
@@ -8,8 +8,8 @@ import {
   base64UrlEncode,
   buildCookie,
   getAuthenticatedSession,
-  isAuthorizedEmail,
   parseCookies,
+  resolveAuthorizedUser,
   signJwt,
   verifyJwt,
 } from '../middleware/auth';
@@ -69,6 +69,7 @@ interface GoogleUserInfo {
   sub?: string;
   email?: string;
   email_verified?: boolean | string;
+  name?: string;
   aud?: string;
 }
 
@@ -100,14 +101,16 @@ export async function handleAuthRoutes(
 
   // 1. GET /api/auth/me
   if (request.method === 'GET' && path === '/api/auth/me') {
-    const session = await getAuthenticatedSession(request, env);
+    const session = await getAuthenticatedSession(request, env, authRepo);
     if (!session) {
       return Response.json({ authenticated: false }, { status: 401 });
     }
-    const creds = await authRepo.listCredentials();
+    const creds = await authRepo.listCredentials(session.userId);
     return Response.json({
       authenticated: true,
+      userId: session.userId,
       email: session.email,
+      role: session.role,
       hasPasskey: creds.length > 0,
     });
   }
@@ -196,16 +199,27 @@ export async function handleAuthRoutes(
     }
     const profile = (await userRes.json()) as GoogleUserInfo;
     const emailVerified = profile.email_verified === true || profile.email_verified === 'true';
+    const user = emailVerified
+      ? await resolveAuthorizedUser(profile.email, env, authRepo)
+      : null;
 
-    if (!emailVerified || !isAuthorizedEmail(profile.email, env.APP_USER_EMAIL)) {
+    if (!user) {
       const headers = new Headers({ Location: `${origin}/?auth_error=unauthorized` });
       headers.append('Set-Cookie', buildCookie(SESSION_COOKIE_NAME, '', 0, secure));
       headers.append('Set-Cookie', buildCookie(OAUTH_STATE_COOKIE_NAME, '', 0, secure));
       return new Response(null, { status: 302, headers });
     }
 
+    await authRepo.touchLastLogin(user.id, profile.name ?? null);
+
     const sessionJwt = await signJwt(
-      { sub: profile.sub ?? 'owner', email: profile.email!, purpose: 'session' },
+      {
+        sub: profile.sub ?? user.id,
+        userId: user.id,
+        email: user.email,
+        role: user.role,
+        purpose: 'session',
+      },
       env.APP_JWT_SECRET,
     );
 
@@ -232,42 +246,63 @@ export async function handleAuthRoutes(
     if (info.aud !== env.GOOGLE_CLIENT_ID) {
       return Response.json({ error: 'Invalid token audience' }, { status: 401 });
     }
-    if (!emailVerified || !isAuthorizedEmail(info.email, env.APP_USER_EMAIL)) {
+    const user = emailVerified
+      ? await resolveAuthorizedUser(info.email, env, authRepo)
+      : null;
+    if (!user) {
       return Response.json({ error: 'Account not authorized' }, { status: 403 });
     }
 
+    await authRepo.touchLastLogin(user.id, info.name ?? null);
+
     const sessionJwt = await signJwt(
-      { sub: info.sub ?? 'owner', email: info.email!, purpose: 'session' },
+      {
+        sub: info.sub ?? user.id,
+        userId: user.id,
+        email: user.email,
+        role: user.role,
+        purpose: 'session',
+      },
       env.APP_JWT_SECRET,
     );
-    return new Response(JSON.stringify({ ok: true, email: info.email }), {
-      status: 200,
-      headers: {
-        'Content-Type': 'application/json',
-        'Set-Cookie': buildCookie(SESSION_COOKIE_NAME, sessionJwt, 60 * 60 * 24 * 7, secure),
+    return new Response(
+      JSON.stringify({ ok: true, userId: user.id, email: user.email, role: user.role }),
+      {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          'Set-Cookie': buildCookie(SESSION_COOKIE_NAME, sessionJwt, 60 * 60 * 24 * 7, secure),
+        },
       },
-    });
+    );
   }
 
   // 6. POST /api/auth/webauthn/register/options — Start Passkey/Fingerprint registration
   if (request.method === 'POST' && path === '/api/auth/webauthn/register/options') {
-    const session = await getAuthenticatedSession(request, env);
+    const session = await getAuthenticatedSession(request, env, authRepo);
     if (!session) return Response.json({ error: 'Unauthorized' }, { status: 401 });
 
     const challenge = randomBase64Url(32);
     const challengeJwt = await signJwt(
-      { sub: session.sub, email: session.email, purpose: 'webauthn_challenge', nonce: challenge },
+      {
+        sub: session.sub,
+        userId: session.userId,
+        email: session.email,
+        role: session.role,
+        purpose: 'webauthn_challenge',
+        nonce: challenge,
+      },
       env.APP_JWT_SECRET,
       300,
     );
-    const existing = await authRepo.listCredentials();
+    const existing = await authRepo.listCredentials(session.userId);
 
     return new Response(
       JSON.stringify({
         challenge,
         rp: { name: 'Diving App', id: rpId },
         user: {
-          id: base64UrlEncode(encoder.encode(session.email)),
+          id: base64UrlEncode(encoder.encode(session.userId)),
           name: session.email,
           displayName: session.email,
         },
@@ -292,7 +327,7 @@ export async function handleAuthRoutes(
 
   // 7. POST /api/auth/webauthn/register/verify — Save WebAuthn public key in D1
   if (request.method === 'POST' && path === '/api/auth/webauthn/register/verify') {
-    const session = await getAuthenticatedSession(request, env);
+    const session = await getAuthenticatedSession(request, env, authRepo);
     if (!session) return Response.json({ error: 'Unauthorized' }, { status: 401 });
 
     const cookies = parseCookies(request.headers.get('Cookie'));
@@ -335,7 +370,12 @@ export async function handleAuthRoutes(
       return Response.json({ error: 'Invalid ES256 SPKI public key' }, { status: 400 });
     }
 
-    await authRepo.saveCredential(body.id, body.publicKeySpki, body.transports ?? ['internal']);
+    await authRepo.saveCredential(
+      session.userId,
+      body.id,
+      body.publicKeySpki,
+      body.transports ?? ['internal'],
+    );
     return new Response(JSON.stringify({ ok: true, credentialId: body.id }), {
       status: 200,
       headers: {
@@ -468,18 +508,38 @@ export async function handleAuthRoutes(
       await authRepo.updateCredentialCounter(cred.id, signCount);
     }
 
+    const credUserId = cred.user_id || DEFAULT_OWNER_ID;
+    const user =
+      credUserId === DEFAULT_OWNER_ID
+        ? await authRepo.ensureOwnerUser(env.APP_USER_EMAIL)
+        : await authRepo.getUserById(credUserId);
+    if (!user || user.active !== 1) {
+      return Response.json({ error: 'Account not authorized' }, { status: 403 });
+    }
+
+    await authRepo.touchLastLogin(user.id);
+
     const sessionJwt = await signJwt(
-      { sub: 'owner', email: env.APP_USER_EMAIL, purpose: 'session' },
+      {
+        sub: user.id,
+        userId: user.id,
+        email: user.email,
+        role: user.role,
+        purpose: 'session',
+      },
       env.APP_JWT_SECRET,
     );
     const headers = new Headers({ 'Content-Type': 'application/json' });
     headers.append('Set-Cookie', buildCookie(SESSION_COOKIE_NAME, sessionJwt, 60 * 60 * 24 * 7, secure));
     headers.append('Set-Cookie', buildCookie(WEBAUTHN_CHALLENGE_COOKIE_NAME, '', 0, secure));
 
-    return new Response(JSON.stringify({ ok: true, email: env.APP_USER_EMAIL }), {
-      status: 200,
-      headers,
-    });
+    return new Response(
+      JSON.stringify({ ok: true, userId: user.id, email: user.email, role: user.role }),
+      {
+        status: 200,
+        headers,
+      },
+    );
   }
 
   return null;

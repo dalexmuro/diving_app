@@ -1,4 +1,4 @@
-import { createD1AuthRepository } from './db/authRepo';
+import { DEFAULT_OWNER_ID, createD1AuthRepository } from './db/authRepo';
 import { createD1Repository } from './db/repository';
 import { type FullBackendEnv, handleApiRoutes } from './routes/api';
 import { handleAuthRoutes } from './routes/auth';
@@ -61,11 +61,14 @@ export default {
       const authRepo = createD1AuthRepository(env.DB);
       response = await handleAuthRoutes(request, env, authRepo);
     } else if (url.pathname.startsWith('/api/')) {
-      const repo = createD1Repository(env.DB);
+      const authRepo = createD1AuthRepository(env.DB);
+      const ownerRepo = createD1Repository(env.DB, DEFAULT_OWNER_ID);
       response = await handleApiRoutes({
         request,
         env,
-        repo,
+        repo: ownerRepo,
+        authRepo,
+        repoForUser: (userId) => createD1Repository(env.DB, userId),
         bucket: env.FIT_BUCKET,
       });
     }

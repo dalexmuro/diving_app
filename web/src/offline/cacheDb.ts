@@ -98,6 +98,20 @@ export const offlineCache = {
   getSettings: () => kvGet<UserSettings>('settings'),
   setSettings: (settings: UserSettings) => kvSet('settings', settings),
 
+  getCachedOwnerEmail: () => kvGet<string>('owner_email'),
+  setCachedOwnerEmail: (email: string) => kvSet('owner_email', email.trim().toLowerCase()),
+
+  async clearAll(): Promise<void> {
+    const db = await openCacheDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction([STORE_KV, STORE_DIVE_DETAILS], 'readwrite');
+      tx.objectStore(STORE_KV).clear();
+      tx.objectStore(STORE_DIVE_DETAILS).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  },
+
   async getDiveDetail(id: string): Promise<DiveDetail | null> {
     const db = await openCacheDb();
     return new Promise((resolve, reject) => {

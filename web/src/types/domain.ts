@@ -225,3 +225,16 @@ export interface GlobalStats {
   gasBreakdown: Array<{ gas: GasType; count: number }>;
   tempBySeason: Array<{ season: string; avgTempC: number }>;
 }
+
+export type UserRole = 'admin' | 'user';
+
+export interface AppUser {
+  id: string;
+  email: string;
+  role: UserRole;
+  active: number;
+  display_name: string | null;
+  created_at: string;
+  last_login_at: string | null;
+  dive_count?: number;
+}

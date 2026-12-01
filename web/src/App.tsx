@@ -15,6 +15,7 @@ import {
   type GlobalStats,
   type Language,
   type UnitSystem,
+  type UserRole,
 } from './types/domain';
 
 // Code-split secondary & heavy pages (e.g., Leaflet in SitesPage) to keep initial Android PWA bundle fast
@@ -93,6 +94,7 @@ export function App() {
   const [authenticated, setAuthenticated] = useState(false);
   const [offlineBrowse, setOfflineBrowse] = useState(false);
   const [userEmail, setUserEmail] = useState<string | undefined>(undefined);
+  const [userRole, setUserRole] = useState<UserRole>('user');
   const [hasCachedData, setHasCachedData] = useState(false);
 
   const [language, setLanguage] = useState<Language>('es');
@@ -271,6 +273,20 @@ export function App() {
     };
   }, [pendingView]);
 
+  const syncOfflineCacheOwner = useCallback(async (email: string | undefined) => {
+    if (!email) return;
+    try {
+      const normalized = email.trim().toLowerCase();
+      const cachedOwner = await offlineCache.getCachedOwnerEmail();
+      if (cachedOwner && cachedOwner !== normalized) {
+        await offlineCache.clearAll();
+      }
+      await offlineCache.setCachedOwnerEmail(normalized);
+    } catch {
+      // Ignore IndexedDB errors
+    }
+  }, []);
+
   useEffect(() => {
     void (async () => {
       const [session, cached] = await Promise.all([
@@ -279,8 +295,10 @@ export function App() {
       ]);
       setHasCachedData(cached);
       if (session.authenticated) {
+        await syncOfflineCacheOwner(session.email);
         setAuthenticated(true);
         setUserEmail(session.email);
+        setUserRole(session.role ?? 'user');
         await loadInitialData();
       } else {
         const cachedSettings = await offlineCache.getSettings();
@@ -292,7 +310,7 @@ export function App() {
       }
       setAuthChecked(true);
     })();
-  }, [loadInitialData]);
+  }, [loadInitialData, syncOfflineCacheOwner]);
 
   const setPreferences = useCallback(
     async (patch: { language?: Language; unitSystem?: UnitSystem; ascentLimitMMin?: number }) => {
@@ -359,8 +377,14 @@ export function App() {
 
   const handleSignOut = useCallback(() => {
     void apiClient.logout().finally(() => {
+      void offlineCache.clearAll().catch(() => undefined);
       setAuthenticated(false);
       setOfflineBrowse(false);
+      setUserEmail(undefined);
+      setUserRole('user');
+      setDives([]);
+      setStats(null);
+      setHasCachedData(false);
     });
   }, []);
 
@@ -393,8 +417,16 @@ export function App() {
         <AuthGate
           hasCachedData={hasCachedData}
           onAuthenticated={() => {
-            setAuthenticated(true);
-            void loadInitialData();
+            void (async () => {
+              const session = await apiClient.checkSession();
+              if (session.authenticated) {
+                await syncOfflineCacheOwner(session.email);
+                setUserEmail(session.email);
+                setUserRole(session.role ?? 'user');
+              }
+              setAuthenticated(true);
+              await loadInitialData();
+            })();
           }}
           onEnterOfflineMode={() => {
             setOfflineBrowse(true);
@@ -483,6 +515,7 @@ export function App() {
             <SettingsPage
               isOffline={isOffline}
               userEmail={userEmail}
+              userRole={userRole}
               canInstallPwa={Boolean(installPrompt)}
               onInstallPwa={handleInstallPwa}
               onSignOut={handleSignOut}

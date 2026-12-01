@@ -8,16 +8,21 @@ import {
   Link2,
   LogOut,
   RefreshCw,
+  Shield,
+  Trash2,
+  UserPlus,
+  Users,
   X,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { usePreferences } from '../i18n/I18nContext';
 import { apiClient } from '../services/api';
-import { type Language, type UnitSystem } from '../types/domain';
+import { type AppUser, type Language, type UnitSystem, type UserRole } from '../types/domain';
 
 interface SettingsPageProps {
   isOffline: boolean;
   userEmail?: string;
+  userRole?: UserRole;
   canInstallPwa?: boolean;
   onInstallPwa?: () => Promise<void>;
   onSignOut: () => void;
@@ -211,6 +216,7 @@ const SUPPORTED_BRANDS: SupportedBrand[] = [
 export function SettingsPage({
   isOffline,
   userEmail,
+  userRole = 'user',
   canInstallPwa = false,
   onInstallPwa,
   onSignOut,
@@ -224,6 +230,12 @@ export function SettingsPage({
   const [statusMessage, setStatusMessage] = useState<{ text: string; isError: boolean } | null>(
     null,
   );
+
+  // Admin user management state
+  const [users, setUsers] = useState<AppUser[]>([]);
+  const [newUserEmail, setNewUserEmail] = useState('');
+  const [newUserName, setNewUserName] = useState('');
+  const [userBusy, setUserBusy] = useState(false);
 
   // Multi-brand file importer state
   const [selectedBrandId, setSelectedBrandId] = useState<string>(SUPPORTED_BRANDS[0].id);
@@ -250,7 +262,72 @@ export function SettingsPage({
     void apiClient.checkSession().then((s) => {
       if (s.hasPasskey) setPasskeyDone(true);
     });
-  }, [isOffline]);
+    if (userRole === 'admin') {
+      void apiClient
+        .listUsers()
+        .then(setUsers)
+        .catch(() => undefined);
+    }
+  }, [isOffline, userRole]);
+
+  async function handleAddUser(e: FormEvent) {
+    e.preventDefault();
+    const email = newUserEmail.trim().toLowerCase();
+    if (!email || userBusy) return;
+    setUserBusy(true);
+    setStatusMessage(null);
+    try {
+      await apiClient.createUser({
+        email,
+        display_name: newUserName.trim() || undefined,
+      });
+      setNewUserEmail('');
+      setNewUserName('');
+      setUsers(await apiClient.listUsers());
+    } catch (err) {
+      setStatusMessage({
+        text: err instanceof Error ? err.message : 'Error',
+        isError: true,
+      });
+    } finally {
+      setUserBusy(false);
+    }
+  }
+
+  async function handleToggleUser(u: AppUser) {
+    if (userBusy || u.id === 'owner') return;
+    setUserBusy(true);
+    setStatusMessage(null);
+    try {
+      await apiClient.updateUser(u.id, { active: u.active !== 1 });
+      setUsers(await apiClient.listUsers());
+    } catch (err) {
+      setStatusMessage({
+        text: err instanceof Error ? err.message : 'Error',
+        isError: true,
+      });
+    } finally {
+      setUserBusy(false);
+    }
+  }
+
+  async function handleDeleteUser(u: AppUser) {
+    if (userBusy || u.id === 'owner') return;
+    if (!window.confirm(t('usersDeleteConfirm'))) return;
+    setUserBusy(true);
+    setStatusMessage(null);
+    try {
+      await apiClient.deleteUser(u.id);
+      setUsers(await apiClient.listUsers());
+    } catch (err) {
+      setStatusMessage({
+        text: err instanceof Error ? err.message : 'Error',
+        isError: true,
+      });
+    } finally {
+      setUserBusy(false);
+    }
+  }
 
   async function handleSyncSuunto() {
     if (!suuntoConnected || syncing) return;
@@ -612,6 +689,122 @@ export function SettingsPage({
               </ol>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Admin User Management (visible only to admin role) */}
+      {!isOffline && userRole === 'admin' && (
+        <div className="panel-surface p-4 sm:p-5 space-y-4">
+          <div className="flex items-start gap-2.5">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-sky-50 text-sky-600 border border-sky-100">
+              <Users className="w-4 h-4" />
+            </div>
+            <div className="space-y-0.5 min-w-0">
+              <h2 className="text-sm font-semibold text-slate-900">{t('usersSectionTitle')}</h2>
+              <p className="text-xs text-slate-500">{t('usersSectionDesc')}</p>
+            </div>
+          </div>
+
+          <form onSubmit={(e) => void handleAddUser(e)} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+            <input
+              type="email"
+              required
+              value={newUserEmail}
+              onChange={(e) => setNewUserEmail(e.target.value)}
+              placeholder={t('usersEmailPlaceholder')}
+              className="sm:col-span-5 px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white text-slate-900"
+            />
+            <input
+              type="text"
+              value={newUserName}
+              onChange={(e) => setNewUserName(e.target.value)}
+              placeholder={t('usersNamePlaceholder')}
+              className="sm:col-span-4 px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white text-slate-900"
+            />
+            <button
+              type="submit"
+              disabled={userBusy || !newUserEmail.trim()}
+              className="sm:col-span-3 inline-flex items-center justify-center gap-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 active:bg-sky-800 disabled:opacity-50 text-white text-sm font-medium px-3.5 py-2 transition-colors cursor-pointer"
+            >
+              <UserPlus className="w-4 h-4" />
+              <span>{t('usersAddBtn')}</span>
+            </button>
+          </form>
+
+          <div className="space-y-2">
+            {users.map((u) => {
+              const isOwner = u.id === 'owner';
+              const isActive = u.active === 1;
+              return (
+                <div
+                  key={u.id}
+                  className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-sky-100 bg-sky-50/40 px-3.5 py-2.5"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-sm font-medium text-slate-900 truncate">
+                        {u.display_name || u.email}
+                      </span>
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
+                          u.role === 'admin'
+                            ? 'bg-sky-100 text-sky-800 border border-sky-200'
+                            : 'bg-slate-100 text-slate-700 border border-slate-200'
+                        }`}
+                      >
+                        {u.role === 'admin' && <Shield className="w-2.5 h-2.5" />}
+                        {u.role === 'admin' ? t('usersRoleAdmin') : t('usersRoleUser')}
+                      </span>
+                      <span
+                        className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold ${
+                          isActive
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            : 'bg-amber-50 text-amber-800 border border-amber-200'
+                        }`}
+                      >
+                        {isActive ? t('usersStatusActive') : t('usersStatusDisabled')}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500">
+                      <span className="truncate">{u.email}</span>
+                      <span>
+                        {u.dive_count ?? 0}{' '}
+                        {(u.dive_count ?? 0) === 1 ? t('diveCountSingular') : t('diveCountPlural')}
+                      </span>
+                      <span>
+                        {u.last_login_at
+                          ? `${t('usersLastLogin')}: ${u.last_login_at.slice(0, 10)}`
+                          : t('usersNeverLoggedIn')}
+                      </span>
+                    </div>
+                  </div>
+
+                  {!isOwner && (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={userBusy}
+                        onClick={() => void handleToggleUser(u)}
+                        className="rounded-lg border border-slate-300 bg-white hover:bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 cursor-pointer disabled:opacity-50"
+                      >
+                        {isActive ? t('usersDisableBtn') : t('usersEnableBtn')}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={userBusy}
+                        onClick={() => void handleDeleteUser(u)}
+                        aria-label={t('delete')}
+                        title={t('delete')}
+                        className="rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 p-1.5 text-red-700 cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 
