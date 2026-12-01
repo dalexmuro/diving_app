@@ -497,7 +497,7 @@ export const apiClient = {
     } catch {
       return (
         (await offlineCache.getSettings()) ?? {
-          language: 'es',
+          language: 'fr',
           unit_system: 'metric',
           ascent_rate_limit_m_min: 15,
         }
@@ -515,7 +515,7 @@ export const apiClient = {
       return settings;
     } catch {
       const fallback = (await offlineCache.getSettings()) ?? {
-        language: 'es',
+        language: 'fr',
         unit_system: 'metric',
         ascent_rate_limit_m_min: 15,
       };

@@ -1265,7 +1265,7 @@ export function createD1Repository(db: D1Database, userId: string = DEFAULT_OWNE
         .first<UserSettingsRecord>();
       return (
         row ?? {
-          language: 'es',
+          language: 'fr',
           unit_system: 'metric',
           ascent_rate_limit_m_min: 15,
         }

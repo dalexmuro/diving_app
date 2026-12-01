@@ -40,6 +40,17 @@ const SettingsPage = lazy(() =>
 );
 
 const VIEW_STORAGE_KEY = 'diving_nav_state_v1';
+const LANG_STORAGE_KEY = 'diving_ui_lang';
+
+function getInitialLanguage(): Language {
+  try {
+    const stored = localStorage.getItem(LANG_STORAGE_KEY);
+    if (stored === 'es' || stored === 'fr') return stored;
+  } catch {
+    // Ignore storage errors
+  }
+  return 'fr';
+}
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -97,7 +108,7 @@ export function App() {
   const [userRole, setUserRole] = useState<UserRole>('user');
   const [hasCachedData, setHasCachedData] = useState(false);
 
-  const [language, setLanguage] = useState<Language>('es');
+  const [language, setLanguage] = useState<Language>(() => getInitialLanguage());
   const [unitSystem, setUnitSystem] = useState<UnitSystem>('metric');
   const [ascentLimitMMin, setAscentLimitMMin] = useState(15);
 
@@ -314,6 +325,19 @@ export function App() {
 
   const setPreferences = useCallback(
     async (patch: { language?: Language; unitSystem?: UnitSystem; ascentLimitMMin?: number }) => {
+      if (patch.language) {
+        setLanguage(patch.language);
+        try {
+          localStorage.setItem(LANG_STORAGE_KEY, patch.language);
+        } catch {
+          // Ignore storage errors
+        }
+      }
+      if (patch.unitSystem) setUnitSystem(patch.unitSystem);
+      if (patch.ascentLimitMMin !== undefined) setAscentLimitMMin(patch.ascentLimitMMin);
+
+      if (!authenticated) return;
+
       const updated = await apiClient.updateSettings({
         language: patch.language,
         unit_system: patch.unitSystem,
@@ -323,7 +347,7 @@ export function App() {
       setUnitSystem(updated.unit_system);
       setAscentLimitMMin(updated.ascent_rate_limit_m_min);
     },
-    [],
+    [authenticated],
   );
 
   const prefsValue = useMemo(
