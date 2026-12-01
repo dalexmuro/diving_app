@@ -469,12 +469,15 @@ export const apiClient = {
     return data.profile;
   },
 
-  async syncProfileFromFfessm(): Promise<{
+  async syncProfileFromFfessm(url?: string): Promise<{
     profile: DiverProfile;
     certifications: Certification[];
     newCertificationsCount: number;
   }> {
-    return apiJson('/api/profile/sync-ffessm', { method: 'POST', body: JSON.stringify({}) });
+    return apiJson('/api/profile/sync-ffessm', {
+      method: 'POST',
+      body: JSON.stringify(url ? { url } : {}),
+    });
   },
 
   getLicensePdfUrl(): string {
