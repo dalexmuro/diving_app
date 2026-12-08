@@ -9,7 +9,7 @@
 ## Key Capabilities
 
 - **Invite-Only Multi-User Accounts & Strict Data Isolation**
-  - **Google Sign-In (OIDC)** + **WebAuthn Passkeys** (`ES256`) scoped per user, with `admin` and `user` roles and a dedicated bilingual `403 Unauthorized` screen for non-invited accounts.
+  - **Google Sign-In (OIDC)** with **30-day sliding sessions**, `admin` and `user` roles, and a dedicated bilingual `403 Unauthorized` screen for non-invited accounts.
   - Built-in **Admin User Management** in **Settings** to authorize Google accounts, inspect dive counts and last login dates, disable/re-enable access immediately, or remove invited users.
   - Complete per-user isolation across all D1 tables (`dives`, `dive_sites`, `dive_centers`, `buddies`, `dive_computers`, `gear_items`, `certifications`, `diver_profile`, `user_settings`, `suunto_tokens`, `webauthn_credentials`), per-user R2 storage prefixes (`users/<userId>/...`), and automatic **IndexedDB** cache clearing on sign-out or account switch.
   - Defaults to **French (`fr`)** for new users with full **Spanish (`es`)** parity (including pre-login language switching) and **Metric / Imperial** unit conversion.
@@ -31,7 +31,7 @@
   - Upload or replace official PDFs for the license and each synced certification (with automatic FFESSM attestation PDF parsing).
 - **Underwater Photo Gallery & AI Marine Species Identification**
   - Upload multiple photos per dive with automatic **browser-side WebP compression & thumbnail generation** (`<canvas>`), stored privately per user in Cloudflare R2 (`users/<userId>/photos/<diveId>/...`).
-  - Automatic marine fauna & flora detection via **Gemini 2.5 Flash** (structured JSON output enriched with dive site/country/GPS and depth context), normalized by scientific name with bilingual **FR / ES** common names and human-in-the-loop **confirm / edit / delete / manual add** controls.
+  - Automatic marine fauna & flora detection via **Gemini 3.5 Flash-Lite** (structured JSON output enriched with dive site/country/GPS and depth context), normalized by scientific name with bilingual **FR / ES** common names and human-in-the-loop **confirm / edit / delete / manual add** controls.
   - Dedicated **Species** (*Espèces / Especies*) catalog with accent-insensitive search (FR, ES, scientific name, or site), category filters, sighting KPIs (total sightings, dive count, avg/max depth, first/last seen), site breakdown, photo gallery lightbox, and direct navigation to every dive.
 - **Interactive Dive Sites Map, Equipment & Offline Calculators**
   - Fixed OpenStreetMap/Leaflet map with crisp DOM markers, smooth progressive zoom, clickable popups, and expandable per-site dive lists (online & offline).
@@ -46,7 +46,7 @@
 | Layer | Technology |
 | :--- | :--- |
 | **Frontend (Web PWA)** | React 19, TypeScript, Vite 6, Tailwind CSS v4, `vite-plugin-pwa` (Workbox), Leaflet, `jsqr` (lazy-loaded), Lucide Icons, self-hosted IBM Plex Sans/Mono |
-| **Backend (Edge API)** | Cloudflare Workers (TypeScript), zero-dependency `.fit` binary & `.uddf`/`.xml`/`.sml` parsers, Gemini 2.5 Flash Vision REST client, Web Crypto HMAC-SHA256 30-day sliding JWT, `uqr` (SVG QR generation) |
+| **Backend (Edge API)** | Cloudflare Workers (TypeScript), zero-dependency `.fit` binary & `.uddf`/`.xml`/`.sml` parsers, Gemini 3.5 Flash-Lite Vision REST client, Web Crypto HMAC-SHA256 30-day sliding JWT, `uqr` (SVG QR generation) |
 | **Storage** | Cloudflare D1 (SQLite with 10 versioned migrations), Cloudflare R2 (per-user telemetry, photos, PDFs & SVG QR archive), IndexedDB (per-user offline read replica) |
 | **Testing & Quality** | Vitest (`29` backend + `12` web tests), ESLint, TypeScript strict (`tsc --noEmit`), `pre-commit`, Ruff, Gitleaks, Dependabot, `npm audit` |
 | **CI/CD** | GitHub Actions (`security-gates.yml` + `deploy-cloudflare.yml` via Wrangler v4) |
@@ -146,7 +146,7 @@ npx wrangler dev --port 8787
    - D1 database (`diving-db`) and R2 bucket (`diving-fit-archive`), updating `database_id` in [`backend/wrangler.toml`](./backend/wrangler.toml).
 2. **Configure Worker Secrets** (via `npx wrangler secret put <NAME>` inside `backend/`):
    - Required: `APP_USER_EMAIL` (admin owner), `APP_JWT_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `APP_ORIGIN`.
-   - Optional: `GEMINI_API_KEY` (AI marine species identification via Gemini 2.5 Flash), `ALLOWED_EMAILS` (comma-separated fallback allowlist alongside the D1 `users` table), and Suunto Cloud API secrets (`SUUNTO_CLIENT_ID`, `SUUNTO_CLIENT_SECRET`, `SUUNTO_SUBSCRIPTION_KEY`, `SUUNTO_WEBHOOK_SECRET`).
+   - Optional: `GEMINI_API_KEY` (AI marine species identification via Gemini 3.5 Flash-Lite), `ALLOWED_EMAILS` (comma-separated fallback allowlist alongside the D1 `users` table), and Suunto Cloud API secrets (`SUUNTO_CLIENT_ID`, `SUUNTO_CLIENT_SECRET`, `SUUNTO_SUBSCRIPTION_KEY`, `SUUNTO_WEBHOOK_SECRET`).
 3. **Enable Automated CI/CD in GitHub (`Settings → Secrets and variables → Actions`):**
    - **Secrets:** `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`
    - **Variable:** `CLOUDFLARE_DEPLOY_ENABLED` = `true`
