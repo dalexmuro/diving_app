@@ -1,5 +1,6 @@
 import { offlineCache } from '../offline/cacheDb';
 import {
+  type AppUser,
   type Buddy,
   type Certification,
   type DiveCenter,
@@ -11,6 +12,7 @@ import {
   type DraftFitInit,
   type GearItem,
   type GlobalStats,
+  type UserRole,
   type UserSettings,
 } from '../types/domain';
 
@@ -67,7 +69,13 @@ export const apiClient = {
     }));
   },
 
-  async checkSession(): Promise<{ authenticated: boolean; email?: string; hasPasskey?: boolean }> {
+  async checkSession(): Promise<{
+    authenticated: boolean;
+    userId?: string;
+    email?: string;
+    role?: UserRole;
+    hasPasskey?: boolean;
+  }> {
     try {
       return await apiJson('/api/auth/me');
     } catch {
@@ -461,12 +469,15 @@ export const apiClient = {
     return data.profile;
   },
 
-  async syncProfileFromFfessm(): Promise<{
+  async syncProfileFromFfessm(url?: string): Promise<{
     profile: DiverProfile;
     certifications: Certification[];
     newCertificationsCount: number;
   }> {
-    return apiJson('/api/profile/sync-ffessm', { method: 'POST', body: JSON.stringify({}) });
+    return apiJson('/api/profile/sync-ffessm', {
+      method: 'POST',
+      body: JSON.stringify(url ? { url } : {}),
+    });
   },
 
   getLicensePdfUrl(): string {
@@ -486,7 +497,7 @@ export const apiClient = {
     } catch {
       return (
         (await offlineCache.getSettings()) ?? {
-          language: 'es',
+          language: 'fr',
           unit_system: 'metric',
           ascent_rate_limit_m_min: 15,
         }
@@ -504,7 +515,7 @@ export const apiClient = {
       return settings;
     } catch {
       const fallback = (await offlineCache.getSettings()) ?? {
-        language: 'es',
+        language: 'fr',
         unit_system: 'metric',
         ascent_rate_limit_m_min: 15,
       };
@@ -524,5 +535,63 @@ export const apiClient = {
 
   async syncSuunto(): Promise<{ imported: number; skipped: number }> {
     return apiJson('/api/sync/suunto', { method: 'POST' });
+  },
+
+  async importDiveFile(
+    file: File,
+    brand: string,
+  ): Promise<{ ok: boolean; imported: number; skipped: number; totalParsed: number }> {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('brand', brand);
+    const res = await fetch('/api/dives/import-file', {
+      method: 'POST',
+      credentials: 'include',
+      body: form,
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      imported?: number;
+      skipped?: number;
+      totalParsed?: number;
+      error?: string;
+    };
+    if (!res.ok) {
+      throw new Error(data.error || `Import failed (${res.status})`);
+    }
+    return {
+      ok: Boolean(data.ok),
+      imported: data.imported ?? 0,
+      skipped: data.skipped ?? 0,
+      totalParsed: data.totalParsed ?? 0,
+    };
+  },
+
+  async listUsers(): Promise<AppUser[]> {
+    const res = await apiJson<{ users: AppUser[] }>('/api/admin/users');
+    return res.users;
+  },
+
+  async createUser(input: { email: string; display_name?: string }): Promise<AppUser> {
+    const res = await apiJson<{ user: AppUser }>('/api/admin/users', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return res.user;
+  },
+
+  async updateUser(
+    id: string,
+    patch: { active?: boolean; display_name?: string | null; role?: UserRole },
+  ): Promise<AppUser> {
+    const res = await apiJson<{ user: AppUser }>(`/api/admin/users/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+    return res.user;
+  },
+
+  async deleteUser(id: string): Promise<void> {
+    await apiJson(`/api/admin/users/${encodeURIComponent(id)}`, { method: 'DELETE' });
   },
 };

@@ -1,6 +1,13 @@
+import {
+  type AuthRepository,
+  DEFAULT_OWNER_ID,
+  type UserRole,
+} from '../db/authRepo';
+
 export interface AuthEnv {
   APP_JWT_SECRET: string;
   APP_USER_EMAIL: string;
+  ALLOWED_EMAILS?: string;
   GOOGLE_CLIENT_ID: string;
   GOOGLE_CLIENT_SECRET: string;
   APP_ORIGIN?: string;
@@ -9,10 +16,25 @@ export interface AuthEnv {
 export interface SessionPayload {
   sub: string;
   email: string;
+  userId?: string;
+  role?: UserRole;
   iat: number;
   exp: number;
   purpose?: 'session' | 'oauth_state' | 'webauthn_challenge';
   nonce?: string;
+}
+
+export interface AuthenticatedSession extends SessionPayload {
+  userId: string;
+  role: UserRole;
+}
+
+export interface ResolvedUser {
+  id: string;
+  email: string;
+  role: UserRole;
+  active: number;
+  display_name?: string | null;
 }
 
 export const SESSION_COOKIE_NAME = 'diving_session';
@@ -122,15 +144,70 @@ export function buildCookie(
   return attrs.join('; ');
 }
 
-export function isAuthorizedEmail(email: string | undefined, allowlistedEmail: string): boolean {
-  if (!email || !allowlistedEmail) return false;
-  return email.trim().toLowerCase() === allowlistedEmail.trim().toLowerCase();
+export function isAuthorizedEmail(
+  email: string | undefined,
+  allowlistedEmail: string,
+  extraAllowedEmails?: string,
+): boolean {
+  if (!email) return false;
+  const normalized = email.trim().toLowerCase();
+  if (!normalized) return false;
+  if (allowlistedEmail && normalized === allowlistedEmail.trim().toLowerCase()) {
+    return true;
+  }
+  if (extraAllowedEmails) {
+    const extras = extraAllowedEmails
+      .split(/[,;\s]+/)
+      .map((e) => e.trim().toLowerCase())
+      .filter(Boolean);
+    if (extras.includes(normalized)) return true;
+  }
+  return false;
+}
+
+/**
+ * Resolves an email against APP_USER_EMAIL (always admin/'owner'), the D1 `users` table,
+ * and optional `ALLOWED_EMAILS` env fallback. Returns null if unauthorized or deactivated.
+ */
+export async function resolveAuthorizedUser(
+  email: string | undefined,
+  env: AuthEnv,
+  authRepo?: AuthRepository,
+): Promise<ResolvedUser | null> {
+  if (!email) return null;
+  const normalized = email.trim().toLowerCase();
+  if (!normalized) return null;
+
+  const ownerEmail = env.APP_USER_EMAIL?.trim().toLowerCase();
+  if (ownerEmail && normalized === ownerEmail) {
+    if (authRepo) {
+      return authRepo.ensureOwnerUser(normalized);
+    }
+    return { id: DEFAULT_OWNER_ID, email: normalized, role: 'admin', active: 1 };
+  }
+
+  if (authRepo) {
+    const existing = await authRepo.getUserByEmail(normalized);
+    if (existing) {
+      return existing.active === 1 ? existing : null;
+    }
+    if (isAuthorizedEmail(normalized, '', env.ALLOWED_EMAILS)) {
+      return authRepo.createUser({ email: normalized, role: 'user' });
+    }
+    return null;
+  }
+
+  if (isAuthorizedEmail(normalized, env.APP_USER_EMAIL, env.ALLOWED_EMAILS)) {
+    return { id: normalized, email: normalized, role: 'user', active: 1 };
+  }
+  return null;
 }
 
 export async function getAuthenticatedSession(
   request: Request,
   env: AuthEnv,
-): Promise<SessionPayload | null> {
+  authRepo?: AuthRepository,
+): Promise<AuthenticatedSession | null> {
   const authHeader = request.headers.get('Authorization');
   let token: string | null = null;
   if (authHeader?.startsWith('Bearer ')) {
@@ -143,15 +220,24 @@ export async function getAuthenticatedSession(
 
   const payload = await verifyJwt(token, env.APP_JWT_SECRET);
   if (!payload || payload.purpose !== 'session') return null;
-  if (!isAuthorizedEmail(payload.email, env.APP_USER_EMAIL)) return null;
-  return payload;
+
+  const user = await resolveAuthorizedUser(payload.email, env, authRepo);
+  if (!user) return null;
+
+  return {
+    ...payload,
+    email: user.email,
+    userId: user.id,
+    role: user.role,
+  };
 }
 
 export async function requireAuth(
   request: Request,
   env: AuthEnv,
-): Promise<{ session: SessionPayload } | { response: Response }> {
-  const session = await getAuthenticatedSession(request, env);
+  authRepo?: AuthRepository,
+): Promise<{ session: AuthenticatedSession } | { response: Response }> {
+  const session = await getAuthenticatedSession(request, env, authRepo);
   if (!session) {
     return { response: Response.json({ error: 'Unauthorized' }, { status: 401 }) };
   }

@@ -1,30 +1,39 @@
-# Journal de plongée / Diario de buceo — Personal Dive Log & Telemetry Platform
+# Journal de plongée / Diario de buceo — Multi-User Dive Log & Telemetry Platform
 
-> **Full-Stack Dive Platform built with GenAI-assisted engineering** — Automated security & PII gates, Cloudflare edge infrastructure (Workers + D1 + R2 + Static Assets), and an offline-first, bilingual **Web PWA** installable on desktop and Android.
+> **Full-Stack Dive Platform built with GenAI-assisted engineering** — Invite-only multi-user isolation, automated security & PII gates, Cloudflare edge infrastructure (Workers + D1 + R2 + Static Assets), and an offline-first, bilingual **Web PWA** installable on desktop and Android.
 
-**Journal de plongée / Diario de buceo** is a personal scuba diving logbook and telemetry analytics platform tailored for the **Suunto Nautic** dive computer and **FFESSM** logbook standards. It parses binary `.fit` files (and supports Suunto Cloud API OAuth2/Webhooks), enriches dives with structured logbook metadata in **Cloudflare D1**, archives raw `.fit` telemetry in **Cloudflare R2**, and delivers offline-capable consultation through a responsive, installable **Web PWA**.
+**Journal de plongée / Diario de buceo** is a multi-user scuba diving logbook and telemetry analytics platform built around **FFESSM** standards and multi-brand dive computer imports. It parses binary `.fit` files (Suunto, Garmin) as well as `.uddf`, `.xml`, and `.sml` exports (Shearwater, Mares, Scubapro, Cressi, Aqualung/Apeks, Oceanic/Apple Watch, Subsurface), supports Suunto Cloud API OAuth2/Webhooks, enriches dives with structured logbook metadata in **Cloudflare D1**, archives raw telemetry and PDFs in **Cloudflare R2**, and delivers offline-capable consultation through a responsive, installable **Web PWA**.
 
 ---
 
 ## Key Capabilities
 
+- **Invite-Only Multi-User Accounts & Strict Data Isolation**
+  - **Google Sign-In (OIDC)** + **WebAuthn Passkeys** (`ES256`) scoped per user, with `admin` and `user` roles and a dedicated bilingual `403 Unauthorized` screen for non-invited accounts.
+  - Built-in **Admin User Management** in **Settings** to authorize Google accounts, inspect dive counts and last login dates, disable/re-enable access immediately, or remove invited users.
+  - Complete per-user isolation across all D1 tables (`dives`, `dive_sites`, `dive_centers`, `buddies`, `dive_computers`, `gear_items`, `certifications`, `diver_profile`, `user_settings`, `suunto_tokens`, `webauthn_credentials`), per-user R2 storage prefixes (`users/<userId>/...`), and automatic **IndexedDB** cache clearing on sign-out or account switch.
+  - Defaults to **French (`fr`)** for new users with full **Spanish (`es`)** parity (including pre-login language switching) and **Metric / Imperial** unit conversion.
+- **Multi-Brand Batch Dive File Importer**
+  - Batch import in **Settings** for **9 supported brands** (Suunto, Garmin, Shearwater, Mares, Scubapro, Cressi, Aqualung/Apeks, Oceanic/Apple Watch, Subsurface/Universal) with strict per-brand extension filtering (`.fit`, `.sml`, `.uddf`, `.xml`), confirmation modal, progress indicator, and bilingual brand-specific export instructions.
 - **Unified Dashboard & Custom SVG Analytics**
   - Hero KPIs (total dives, total underwater time, max/average depth, longest dive, and **SAC/RMV** average excluding incomplete dives) plus a highlighted **Latest Dive** card.
-  - Zero-dependency custom SVG charts: **Dives per Month** (gradient column chart), **Accumulated Underwater Hours** (smooth area chart), **Depth Distribution** (ocean-depth gradient bars), **Seasonal Water Temperature** cards, and **Gas Mix** donut chart.
+  - Zero-dependency custom SVG charts: **Dives per Month** (gradient column chart), **Accumulated Underwater Hours** (smooth area chart), **Depth Distribution** (`0–12 m`, `12–20 m`, `20–30 m`, `30–40 m`, `40 m+`), **Seasonal Water Temperature** cards, and **Gas Mix** donut chart.
 - **FFESSM-Inspired Logbook & Multi-Criteria Filtering**
   - Airy dive cards showing dive number (`N°`), dive site, highlighted date/time pill, duration, and max depth.
   - Collapsible multi-filter panel supporting combined filtering by **depth band** (`≤ 20 m`, `20–40 m`, `> 40 m`), **modality** (Guided, Autonomous, Training), **entry type** (Shore, Boat), **exploration type** (Cave, Wreck, Photo/Bio, Night, or custom), **year**, **gas mix**, and free-text search.
-- **Interactive Suunto DM5-Style Dive Profile & Read-First Detail View**
+- **Interactive Zoomable Dive Profile & Read-First Detail View**
   - Opens in clean **read-only mode** with top **Edit** toggle and modal confirmation before deleting.
-  - Multi-layer SVG dive profile chart with `O(log N)` pointer scrubbing, non-overlapping top telemetry bar (depth, elapsed/total time, water temperature, tank pressure, ascent rate), configurable **red ascent-rate alerts** (`15 m/min` default), and deco stop (*paliers*) markers.
-  - Automatic sequential dive numbering (`log_number`), unified **Site selector** (search saved catalog + OpenStreetMap Nominatim geocoding, manual GPS mode, and locked edit/clear state), and auto-saved catalogs for centers, buddies, computers, and gear.
-- **Interactive Dive Sites Map (View-Only)**
-  - Fixed OpenStreetMap/Leaflet map with crisp DOM markers, smooth progressive zoom, clickable popups, and a *View all sites* reset button, paired with an independently scrollable list of airy site cards that expand inline to list and open every dive at that site (online & offline).
-- **Equipment, Certifications & Offline Calculators**
-  - Dedicated **Equipment** (*Equipo / Équipements*) catalog manager for gear, certifications, dive centers, buddies, and computers, plus offline **Nitrox (MOD / EAD / Best Mix)** and **SAC / RMV** calculators.
+  - Multi-layer SVG dive profile chart with **interactive zoom** (wheel, double-click, pinch-to-zoom, toolbar controls), **1:1 drag-to-pan** when zoomed, axes clamped to exact dive duration, 2D closest-segment projection (`O(log N)` + smooth inspection on steep vertical red ascent-rate alerts), non-overlapping top telemetry bar, and ascent-ordered deco stop (*paliers*) cards with 1-click presets.
+  - Structured comfort & mood fields, automatic sequential dive numbering (`log_number`), unified **Site selector** (saved catalog + OpenStreetMap Nominatim geocoding + manual GPS), and auto-saved catalogs for centers, buddies, computers, and gear.
+- **Diver Profile & Read-Only FFESSM Synchronization**
+  - Dedicated **Profile** (*Profil / Perfil*) tab synced read-only from the official FFESSM `InfoLicencie` page (license metadata, validity, club, insurance, medical certificate / CACI status, and official certifications).
+  - Link a license by pasting the FFESSM URL **or** uploading a **QR code screenshot decoded 100% locally in the browser** (`jsqr` + `<canvas>`, image never uploaded or saved); regenerates a crisp vector SVG QR code in R2 for dive-center check-ins.
+  - Upload or replace official PDFs for the license and each synced certification (with automatic FFESSM attestation PDF parsing).
+- **Interactive Dive Sites Map, Equipment & Offline Calculators**
+  - Fixed OpenStreetMap/Leaflet map with crisp DOM markers, smooth progressive zoom, clickable popups, and expandable per-site dive lists (online & offline).
+  - Dedicated **Equipment** (*Équipements / Equipo*) catalog manager (gear, centers, buddies, computers) and offline **Nitrox (MOD / EAD / Best Mix)** and **SAC / RMV** calculators.
 - **Cloud-Native + Offline-First Android PWA**
-  - Single-origin deployment on **Cloudflare Workers Static Assets** (`/api/*` + SPA bundle).
-  - Automatic **IndexedDB + Service Worker** offline cache (`registerType: 'prompt'` with unsaved-changes guard), edge-to-edge safe-area support, 3-tier adaptive navigation (mobile bottom bar, tablet rail, desktop sidebar), **Google Sign-In (OIDC)** + **WebAuthn Passkey** biometric unlock, full **ES / FR** localization, and **Metric / Imperial** conversion.
+  - Single-origin deployment on **Cloudflare Workers Static Assets** (`/api/*` + SPA bundle) with IndexedDB + Service Worker offline cache (`registerType: 'prompt'` with unsaved-changes guard), edge-to-edge safe-area support, and 3-tier adaptive navigation (mobile bottom bar, tablet rail, desktop sidebar).
 
 ---
 
@@ -32,10 +41,10 @@
 
 | Layer | Technology |
 | :--- | :--- |
-| **Frontend (Web PWA)** | React 19, TypeScript, Vite 6, Tailwind CSS v4, `vite-plugin-pwa` (Workbox), Leaflet, Lucide Icons, self-hosted IBM Plex Sans/Mono |
-| **Backend (Edge API)** | Cloudflare Workers (TypeScript), zero-dependency binary `.fit` parser, Web Crypto HMAC-SHA256 JWT + WebAuthn ES256 |
-| **Storage** | Cloudflare D1 (SQLite with 4 versioned migrations), Cloudflare R2 (`.fit` archive), IndexedDB (offline read replica) |
-| **Testing & Quality** | Vitest (`19` backend + `11` web tests), ESLint, TypeScript strict (`tsc --noEmit`), `pre-commit`, Ruff, Gitleaks, Dependabot, `npm audit` |
+| **Frontend (Web PWA)** | React 19, TypeScript, Vite 6, Tailwind CSS v4, `vite-plugin-pwa` (Workbox), Leaflet, `jsqr` (lazy-loaded), Lucide Icons, self-hosted IBM Plex Sans/Mono |
+| **Backend (Edge API)** | Cloudflare Workers (TypeScript), zero-dependency `.fit` binary & `.uddf`/`.xml`/`.sml` parsers, Web Crypto HMAC-SHA256 JWT + WebAuthn ES256, `uqr` (SVG QR generation) |
+| **Storage** | Cloudflare D1 (SQLite with 9 versioned migrations), Cloudflare R2 (per-user telemetry, PDFs & SVG QR archive), IndexedDB (per-user offline read replica) |
+| **Testing & Quality** | Vitest (`25` backend + `11` web tests), ESLint, TypeScript strict (`tsc --noEmit`), `pre-commit`, Ruff, Gitleaks, Dependabot, `npm audit` |
 | **CI/CD** | GitHub Actions (`security-gates.yml` + `deploy-cloudflare.yml` via Wrangler v4) |
 
 ---
@@ -45,30 +54,32 @@
 ```text
 diving_app/
 ├── backend/                    # Cloudflare Workers API + D1 + R2 + Static Assets
-│   ├── migrations/             # Authorized D1 SQL migrations (0001..0004)
+│   ├── migrations/             # Authorized D1 SQL migrations (0001..0009)
 │   ├── src/
-│   │   ├── db/                 # D1 repositories (dives, catalogs, WebAuthn)
-│   │   ├── fit/                # Zero-dependency Suunto .fit binary parser
-│   │   ├── middleware/         # JWT session & security header middleware
-│   │   ├── routes/             # REST API, Google OAuth, Passkeys & Suunto OAuth/Webhook
-│   │   └── services/           # Ascent-rate/SAC metrics & non-destructive Suunto sync
-│   └── tests/                  # Backend unit & integration tests (Vitest)
+│   │   ├── db/                 # Per-user D1 repositories (dives, catalogs, users, WebAuthn)
+│   │   ├── fit/                # Zero-dependency .fit binary & .uddf/.xml/.sml parsers
+│   │   ├── middleware/         # Multi-user JWT session & security header middleware
+│   │   ├── routes/             # REST API, admin user mgmt, Google OAuth, Passkeys & Suunto OAuth
+│   │   └── services/           # Ascent-rate/SAC metrics, FFESSM sync & Suunto sync
+│   └── tests/                  # Backend unit & integration tests (Vitest, 25 tests)
 ├── web/                        # React 19 + TypeScript + Vite Web PWA
 │   ├── public/                 # PWA icons (SVG, PNG 192/512, maskable)
 │   ├── src/
-│   │   ├── charts/             # Interactive DM5-style profile chart & O(log N) geometry
+│   │   ├── charts/             # Zoomable DM5-style profile chart & 2D projection geometry
 │   │   ├── components/         # AppShell, AuthGate, DashboardCharts, SmartSelect, PwaUpdateBanner
-│   │   ├── i18n/               # Complete Spanish (ES) & French (FR) dictionaries
-│   │   ├── offline/            # IndexedDB offline cache layer
-│   │   ├── pages/              # Dashboard, Logbook, DiveDetail, NewDiveChoice, Sites, GearCerts, Calculators, Settings
+│   │   ├── i18n/               # Complete French (FR) & Spanish (ES) dictionaries
+│   │   ├── offline/            # User-isolated IndexedDB offline cache layer
+│   │   ├── pages/              # Dashboard, Logbook, DiveDetail, NewDiveChoice, Sites, Profile, GearCerts, Calculators, Settings
 │   │   ├── services/           # Network-first API client, filters, calculators, unit converters
-│   │   └── types/              # Shared TypeScript domain models
-│   └── tests/                  # Web unit tests (Vitest)
+│   │   ├── types/              # Shared TypeScript domain models
+│   │   └── utils/              # Client-side QR code screenshot decoder (jsqr)
+│   └── tests/                  # Web unit tests (Vitest, 11 tests)
 ├── docs/                       # Living technical & architectural documentation
 ├── scripts/security/           # Staging-area & tracked-files security/PII gate
 ├── .github/workflows/          # Security Gates & Cloudflare CI/CD pipelines
 ├── .gitleaks.toml              # Gitleaks secret & PII detection rules
-└── .pre-commit-config.yaml     # Pre-commit hooks & linters
+├── .pre-commit-config.yaml     # Pre-commit hooks & linters
+└── coding_agent_development_workflow.md  # Reusable GenAI development standard
 ```
 
 ---
@@ -94,6 +105,7 @@ This repository enforces automated security and engineering gates before any cod
 ## Local Development
 
 ### Prerequisites
+
 - Node.js `>= 20` (tested on Node 24)
 - Python `>= 3.11` (for `pre-commit` and security gate scripts)
 - Cloudflare Wrangler CLI (installed locally via `backend/package.json`)
@@ -129,26 +141,27 @@ npx wrangler dev --port 8787
 1. **Create Cloudflare resources:**
    - D1 database (`diving-db`) and R2 bucket (`diving-fit-archive`), updating `database_id` in [`backend/wrangler.toml`](./backend/wrangler.toml).
 2. **Configure Worker Secrets** (via `npx wrangler secret put <NAME>` inside `backend/`):
-   - Required: `APP_USER_EMAIL`, `APP_JWT_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`.
-   - Optional (Suunto Cloud API): `SUUNTO_CLIENT_ID`, `SUUNTO_CLIENT_SECRET`, `SUUNTO_SUBSCRIPTION_KEY`, `SUUNTO_WEBHOOK_SECRET`.
+   - Required: `APP_USER_EMAIL` (admin owner), `APP_JWT_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `APP_ORIGIN`.
+   - Optional: `ALLOWED_EMAILS` (comma-separated fallback allowlist alongside the D1 `users` table), and Suunto Cloud API secrets (`SUUNTO_CLIENT_ID`, `SUUNTO_CLIENT_SECRET`, `SUUNTO_SUBSCRIPTION_KEY`, `SUUNTO_WEBHOOK_SECRET`).
 3. **Enable Automated CI/CD in GitHub (`Settings → Secrets and variables → Actions`):**
    - **Secrets:** `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`
    - **Variable:** `CLOUDFLARE_DEPLOY_ENABLED` = `true`
-4. **OAuth Redirect URIs:**
-   - Register `<your-origin>/api/auth/google/callback` in Google Cloud Console (and optionally `<your-origin>/api/suunto/callback` in Suunto API Zone).
+4. **Google Cloud Console OAuth:**
+   - Register `<your-origin>/api/auth/google/callback` as an Authorized Redirect URI (and publish the OAuth consent screen or add invited emails as Test Users).
+   - Authorize invited users directly from **Settings → User Management** inside the app.
 
 ---
 
 ## GenAI-Assisted Engineering Approach
 
-This application was built end-to-end using **Generative AI (agentic coding)** under strict human-in-the-loop governance and automated quality controls:
+This application was built end-to-end using **Generative AI (agentic coding)** under strict human-in-the-loop governance and automated quality controls (documented in [`coding_agent_development_workflow.md`](./coding_agent_development_workflow.md)):
 
-- **Spec-Driven & Iterative Delivery:** Architecture, database migrations (`0001`–`0004`), binary `.fit` protocol mapping, and UX refinements were specified and verified stage-by-stage in [`docs/TECHNICAL_DOCUMENTATION.md`](./docs/TECHNICAL_DOCUMENTATION.md).
-- **Automated Guardrails over Trust:** Every AI-authored change is verified by deterministic local & CI gates — strict TypeScript (`tsc --noEmit`), ESLint, Ruff, Vitest (`30` automated tests), `npm audit`, Gitleaks (staging + full Git history), and a custom PII/security staging gate — with manual human commits (`git commit`/`git push`) controlling every release.
-- **Zero-Bloat Engineering:** Core domain pieces (binary Suunto `.fit` parser, Web Crypto JWT/WebAuthn auth, DM5 dive profile chart with `O(log N)` pointer scrubbing, and Dashboard SVG analytics) were crafted without heavy third-party libraries to keep the PWA fast and maintainable.
+- **Spec-Driven & Iterative Delivery:** Architecture, database migrations (`0001`–`0009`), binary `.fit` and `.uddf`/`.sml` parsers, multi-user isolation, and UX refinements were specified and verified stage-by-stage in [`docs/TECHNICAL_DOCUMENTATION.md`](./docs/TECHNICAL_DOCUMENTATION.md).
+- **Automated Guardrails over Trust:** Every AI-authored change is verified by deterministic local & CI gates — strict TypeScript (`tsc --noEmit`), ESLint, Ruff, Vitest (`36` automated tests), `npm audit`, Gitleaks (staging + full Git history), and a custom PII/security staging gate — with manual human commits (`git commit`/`git push`) controlling every release.
+- **Zero-Bloat Engineering:** Core domain pieces (binary `.fit` parser, `.uddf`/`.xml`/`.sml` parser, Web Crypto JWT/WebAuthn auth, zoomable DM5 dive profile chart with 2D projection, and Dashboard SVG analytics) were crafted without heavy third-party libraries to keep the PWA fast and maintainable.
 
 ---
 
 ## Documentation
 
-For the full system architecture, Suunto `.fit` binary protocol mapping, SAC/ascent-rate formulas, database schema evolution, architectural trade-offs, and stage-by-stage changelog, see [**`docs/TECHNICAL_DOCUMENTATION.md`**](./docs/TECHNICAL_DOCUMENTATION.md).
+For the full system architecture, multi-user isolation model, `.fit` / `.uddf` parsing details, SAC/ascent-rate formulas, database schema evolution (`0001`–`0009`), architectural trade-offs, and stage-by-stage changelog, see [**`docs/TECHNICAL_DOCUMENTATION.md`**](./docs/TECHNICAL_DOCUMENTATION.md).

@@ -133,9 +133,10 @@ export async function ingestFitBytes(params: {
 }): Promise<{ diveId: string; created: boolean }> {
   const { repo, bucket, fitBytes, suuntoWorkoutKey = null } = params;
   const parsed = await parseSuuntoFit(fitBytes);
+  const prefix = `users/${repo.userId}`;
   const r2Key = suuntoWorkoutKey
-    ? `suunto/${suuntoWorkoutKey}.fit`
-    : `manual/${parsed.fitHash}.fit`;
+    ? `${prefix}/suunto/${suuntoWorkoutKey}.fit`
+    : `${prefix}/manual/${parsed.fitHash}.fit`;
   await bucket.put(r2Key, fitBytes);
   return repo.upsertFromTelemetry({
     parsed,

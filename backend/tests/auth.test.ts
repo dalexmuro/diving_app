@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { type AuthRepository, type WebAuthnCredentialRecord } from '../src/db/authRepo';
+import {
+  type AuthRepository,
+  DEFAULT_OWNER_ID,
+  type UserRecord,
+  type UserRole,
+  type WebAuthnCredentialRecord,
+} from '../src/db/authRepo';
 import {
   type AuthEnv,
   SESSION_COOKIE_NAME,
@@ -19,17 +25,78 @@ const TEST_ENV: AuthEnv = {
 };
 
 function createMemoryAuthRepo(): AuthRepository {
+  const users = new Map<string, UserRecord>();
   const store = new Map<string, WebAuthnCredentialRecord>();
   return {
-    async listCredentials() {
-      return [...store.values()];
+    async listUsers() {
+      return [...users.values()];
+    },
+    async getUserById(id: string) {
+      return users.get(id) ?? null;
+    },
+    async getUserByEmail(email: string) {
+      const norm = email.trim().toLowerCase();
+      return [...users.values()].find((u) => u.email === norm) ?? null;
+    },
+    async ensureOwnerUser(ownerEmail: string) {
+      const norm = ownerEmail.trim().toLowerCase();
+      const existing = users.get(DEFAULT_OWNER_ID);
+      const record: UserRecord = {
+        id: DEFAULT_OWNER_ID,
+        email: norm,
+        role: 'admin',
+        active: 1,
+        display_name: existing?.display_name ?? null,
+        created_at: existing?.created_at ?? new Date().toISOString(),
+        last_login_at: existing?.last_login_at ?? null,
+      };
+      users.set(DEFAULT_OWNER_ID, record);
+      return record;
+    },
+    async createUser(params: { email: string; display_name?: string | null; role?: UserRole }) {
+      const norm = params.email.trim().toLowerCase();
+      const record: UserRecord = {
+        id: crypto.randomUUID(),
+        email: norm,
+        role: params.role ?? 'user',
+        active: 1,
+        display_name: params.display_name ?? null,
+        created_at: new Date().toISOString(),
+        last_login_at: null,
+      };
+      users.set(record.id, record);
+      return record;
+    },
+    async updateUser(id, patch) {
+      const u = users.get(id);
+      if (!u) return null;
+      if (patch.active !== undefined && id !== DEFAULT_OWNER_ID) u.active = patch.active;
+      if (patch.role !== undefined && id !== DEFAULT_OWNER_ID) u.role = patch.role;
+      if (patch.display_name !== undefined) u.display_name = patch.display_name;
+      return u;
+    },
+    async touchLastLogin(id, displayNameIfEmpty) {
+      const u = users.get(id);
+      if (u) {
+        u.last_login_at = new Date().toISOString();
+        if (displayNameIfEmpty && !u.display_name) u.display_name = displayNameIfEmpty;
+      }
+    },
+    async deleteUser(id) {
+      if (id === DEFAULT_OWNER_ID) return false;
+      return users.delete(id);
+    },
+    async listCredentials(userId?: string) {
+      const all = [...store.values()];
+      return userId ? all.filter((c) => c.user_id === userId) : all;
     },
     async getCredentialById(id: string) {
       return store.get(id) ?? null;
     },
-    async saveCredential(id: string, publicKey: string, transports: string[]) {
+    async saveCredential(userId: string, id: string, publicKey: string, transports: string[]) {
       store.set(id, {
         id,
+        user_id: userId,
         public_key: publicKey,
         counter: 0,
         transports_json: JSON.stringify(transports),

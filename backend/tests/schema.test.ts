@@ -20,7 +20,9 @@ const migrationSql =
   '\n' +
   readFileSync(resolve(here, '../migrations/0007_diver_profile.sql'), 'utf8') +
   '\n' +
-  readFileSync(resolve(here, '../migrations/0008_ffessm_sync.sql'), 'utf8');
+  readFileSync(resolve(here, '../migrations/0008_ffessm_sync.sql'), 'utf8') +
+  '\n' +
+  readFileSync(resolve(here, '../migrations/0009_multi_user.sql'), 'utf8');
 
 describe('D1 schema migrations (0001 + 0002)', () => {
   it('creates all expected tables and default user settings', () => {
@@ -45,11 +47,14 @@ describe('D1 schema migrations (0001 + 0002)', () => {
       'gear_items',
       'suunto_tokens',
       'user_settings',
+      'users',
       'webauthn_credentials',
     ]);
 
     const settings = db
-      .prepare('SELECT language, unit_system, ascent_rate_limit_m_min FROM user_settings WHERE id = 1')
+      .prepare(
+        "SELECT language, unit_system, ascent_rate_limit_m_min FROM user_settings WHERE user_id = 'owner'",
+      )
       .get() as { language: string; unit_system: string; ascent_rate_limit_m_min: number };
 
     expect(settings).toEqual({

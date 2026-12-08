@@ -6,6 +6,8 @@ import {
   ExternalLink,
   FileDown,
   IdCard,
+  ImageUp,
+  Link2,
   MapPin,
   QrCode,
   RefreshCw,
@@ -14,10 +16,11 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { type FormEvent, useEffect, useState } from 'react';
 import { usePreferences } from '../i18n/I18nContext';
 import { apiClient } from '../services/api';
 import { type Certification, type DiverProfile } from '../types/domain';
+import { decodeQrFromImageFile, isValidFfessmUrl } from '../utils/qrDecode';
 
 interface ProfilePageProps {
   isOffline: boolean;
@@ -30,16 +33,23 @@ export function ProfilePage({ isOffline }: ProfilePageProps) {
   const [certs, setCerts] = useState<Certification[]>([]);
   const [qrZoomOpen, setQrZoomOpen] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [decodingQr, setDecodingQr] = useState(false);
+  const [showLinkEditor, setShowLinkEditor] = useState(false);
+  const [ffessmUrlInput, setFfessmUrlInput] = useState('');
   const [syncMessage, setSyncMessage] = useState<{ kind: 'ok' | 'warn' | 'err'; text: string } | null>(
     null,
   );
   const [uploadingCertId, setUploadingCertId] = useState<string | null>(null);
+  const [uploadingLicensePdf, setUploadingLicensePdf] = useState(false);
 
   useEffect(() => {
     void Promise.all([apiClient.fetchProfile(), apiClient.fetchCertifications()]).then(
       ([profRes, certRes]) => {
         if (profRes.data) {
           setProfile(profRes.data);
+          if (profRes.data.ffessm_info_url) {
+            setFfessmUrlInput(profRes.data.ffessm_info_url);
+          }
         }
         setCerts(certRes.data);
       },
@@ -55,14 +65,23 @@ export function ProfilePage({ isOffline }: ProfilePageProps) {
     return () => window.removeEventListener('keydown', onKey);
   }, [qrZoomOpen]);
 
-  async function handleSyncFfessm() {
+  async function handleSyncFfessm(overrideUrl?: string) {
     if (isOffline || syncing) return;
+    const trimmed = overrideUrl?.trim();
+    if (trimmed !== undefined && !isValidFfessmUrl(trimmed)) {
+      setSyncMessage({ kind: 'err', text: t('ffessmInvalidUrl') });
+      return;
+    }
     setSyncing(true);
     setSyncMessage(null);
     try {
-      const res = await apiClient.syncProfileFromFfessm();
+      const res = await apiClient.syncProfileFromFfessm(trimmed);
       setProfile(res.profile);
       setCerts(res.certifications);
+      if (res.profile.ffessm_info_url) {
+        setFfessmUrlInput(res.profile.ffessm_info_url);
+      }
+      setShowLinkEditor(false);
       const hasIncomplete = res.certifications.some((c) => !c.agency || !c.pdf_r2_key);
       if (res.newCertificationsCount > 0 || hasIncomplete) {
         setSyncMessage({ kind: 'warn', text: t('ffessmNewCertsNotice') });
@@ -76,6 +95,50 @@ export function ProfilePage({ isOffline }: ProfilePageProps) {
     }
   }
 
+  async function handleSubmitFfessmUrl(e: FormEvent) {
+    e.preventDefault();
+    await handleSyncFfessm(ffessmUrlInput);
+  }
+
+  async function handleQrImageSelected(file: File | null) {
+    if (!file || isOffline || decodingQr || syncing) return;
+    setDecodingQr(true);
+    setSyncMessage(null);
+    try {
+      const decoded = await decodeQrFromImageFile(file);
+      if (!decoded) {
+        setSyncMessage({ kind: 'err', text: t('ffessmQrNotFound') });
+        return;
+      }
+      if (!isValidFfessmUrl(decoded)) {
+        setSyncMessage({ kind: 'err', text: t('ffessmInvalidUrl') });
+        return;
+      }
+      setFfessmUrlInput(decoded);
+      setDecodingQr(false);
+      await handleSyncFfessm(decoded);
+      return;
+    } catch {
+      setSyncMessage({ kind: 'err', text: t('ffessmQrNotFound') });
+    } finally {
+      setDecodingQr(false);
+    }
+  }
+
+  async function handleUploadLicensePdf(file: File | null) {
+    if (!file || isOffline || uploadingLicensePdf) return;
+    setUploadingLicensePdf(true);
+    setSyncMessage(null);
+    try {
+      const updated = await apiClient.uploadLicensePdf(file);
+      setProfile(updated);
+    } catch {
+      setSyncMessage({ kind: 'err', text: t('saveErrorGeneric') });
+    } finally {
+      setUploadingLicensePdf(false);
+    }
+  }
+
   async function handleUploadCertPdf(certId: string, file: File | null) {
     if (!file || isOffline) return;
     setUploadingCertId(certId);
@@ -84,6 +147,8 @@ export function ProfilePage({ isOffline }: ProfilePageProps) {
       await apiClient.uploadCertificationPdf(certId, file);
       const refreshed = await apiClient.fetchCertifications();
       setCerts(refreshed.data);
+    } catch {
+      setSyncMessage({ kind: 'err', text: t('saveErrorGeneric') });
     } finally {
       setUploadingCertId(null);
     }
@@ -158,16 +223,26 @@ export function ProfilePage({ isOffline }: ProfilePageProps) {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {!isOffline && (
-              <button
-                type="button"
-                disabled={syncing || !profile?.ffessm_info_url}
-                onClick={() => void handleSyncFfessm()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-white hover:bg-sky-50 disabled:opacity-50 text-sky-900 text-xs font-medium px-3 py-1.5 transition-colors cursor-pointer disabled:cursor-not-allowed"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 text-sky-600 ${syncing ? 'animate-spin' : ''}`} />
-                <span>{syncing ? t('syncingFfessm') : t('syncFfessm')}</span>
-              </button>
+            {!isOffline && profile?.ffessm_info_url && (
+              <>
+                <button
+                  type="button"
+                  disabled={syncing}
+                  onClick={() => void handleSyncFfessm()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-white hover:bg-sky-50 disabled:opacity-50 text-sky-900 text-xs font-medium px-3 py-1.5 transition-colors cursor-pointer disabled:cursor-not-allowed"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 text-sky-600 ${syncing ? 'animate-spin' : ''}`} />
+                  <span>{syncing ? t('syncingFfessm') : t('syncFfessm')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowLinkEditor((prev) => !prev)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-white hover:bg-sky-50 text-sky-900 text-xs font-medium px-3 py-1.5 transition-colors cursor-pointer"
+                >
+                  <Link2 className="w-3.5 h-3.5 text-sky-600" />
+                  <span>{t('ffessmChangeLinkBtn')}</span>
+                </button>
+              </>
             )}
             {profile?.license_pdf_r2_key && !isOffline && (
               <a
@@ -179,8 +254,96 @@ export function ProfilePage({ isOffline }: ProfilePageProps) {
                 <span>{t('downloadLicense')}</span>
               </a>
             )}
+            {!isOffline && profile?.ffessm_info_url && (
+              <label className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-white hover:bg-sky-50 text-sky-900 text-xs font-medium px-3 py-1.5 transition-colors cursor-pointer">
+                <Upload className="w-3.5 h-3.5 text-sky-600" />
+                <span>
+                  {uploadingLicensePdf
+                    ? t('uploadingPdf')
+                    : profile.license_pdf_r2_key
+                      ? t('replacePdf')
+                      : t('uploadLicensePdf')}
+                </span>
+                <input
+                  type="file"
+                  accept="application/pdf,.pdf"
+                  disabled={uploadingLicensePdf}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0] ?? null;
+                    e.target.value = '';
+                    void handleUploadLicensePdf(file);
+                  }}
+                  className="sr-only"
+                />
+              </label>
+            )}
           </div>
         </div>
+
+        {/* FFESSM Link / QR Screenshot Setup (shown automatically for new users or when editing link) */}
+        {!isOffline && (!profile?.ffessm_info_url || showLinkEditor) && (
+          <div className="rounded-xl border border-sky-200 bg-white p-4 space-y-3.5">
+            <div className="flex items-start justify-between gap-2">
+              <div className="space-y-0.5">
+                <h3 className="text-sm font-semibold text-slate-900">{t('ffessmLinkSetupTitle')}</h3>
+                <p className="text-xs text-slate-500 leading-relaxed">{t('ffessmLinkSetupDesc')}</p>
+              </div>
+              {profile?.ffessm_info_url && (
+                <button
+                  type="button"
+                  aria-label={t('cancel')}
+                  onClick={() => setShowLinkEditor(false)}
+                  className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+
+            <form
+              onSubmit={(e) => void handleSubmitFfessmUrl(e)}
+              className="flex flex-col sm:flex-row gap-2.5"
+            >
+              <input
+                type="url"
+                required
+                value={ffessmUrlInput}
+                onChange={(e) => setFfessmUrlInput(e.target.value)}
+                placeholder={t('ffessmUrlPlaceholder')}
+                className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-slate-300 text-sm bg-white text-slate-900"
+              />
+              <button
+                type="submit"
+                disabled={syncing || decodingQr || !ffessmUrlInput.trim()}
+                className="shrink-0 inline-flex items-center justify-center gap-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-xs font-medium px-4 py-2 transition-colors cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                <span>{syncing ? t('syncingFfessm') : t('ffessmLinkBtn')}</span>
+              </button>
+            </form>
+
+            <div className="flex flex-wrap items-center gap-3 pt-1 border-t border-slate-100">
+              <label className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-900 text-xs font-medium px-3.5 py-2 transition-colors cursor-pointer">
+                <ImageUp className="w-4 h-4 text-sky-600" />
+                <span>{decodingQr ? t('ffessmDecodingQr') : t('ffessmUploadQrBtn')}</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  disabled={decodingQr || syncing}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0] ?? null;
+                    e.target.value = '';
+                    void handleQrImageSelected(file);
+                  }}
+                  className="sr-only"
+                />
+              </label>
+              <p className="text-[11px] text-slate-500 flex-1 min-w-[200px]">
+                {t('ffessmQrPrivacyNote')}
+              </p>
+            </div>
+          </div>
+        )}
 
         <div className="flex flex-col md:flex-row items-start justify-between gap-6">
           <div className="flex-1 min-w-0 w-full space-y-4">
@@ -330,6 +493,9 @@ export function ProfilePage({ isOffline }: ProfilePageProps) {
           </div>
         </div>
 
+        {certs.length === 0 ? (
+          <p className="text-xs text-slate-500 py-2">{t('noCertsYet')}</p>
+        ) : (
         <ul className="space-y-2.5">
           {certs.map((c) => {
             const isIncomplete = !c.agency || !c.pdf_r2_key;
@@ -382,7 +548,7 @@ export function ProfilePage({ isOffline }: ProfilePageProps) {
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
                   {c.pdf_r2_key && !isOffline && (
                     <a
                       href={apiClient.getCertificationPdfUrl(c.id)}
@@ -393,10 +559,22 @@ export function ProfilePage({ isOffline }: ProfilePageProps) {
                       <span>{t('downloadPdf')}</span>
                     </a>
                   )}
-                  {isIncomplete && !isOffline && (
-                    <label className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-medium px-3 py-1.5 transition-colors cursor-pointer">
-                      <Upload className="w-3.5 h-3.5" />
-                      <span>{isUploading ? t('uploadingPdf') : t('uploadCertPdf')}</span>
+                  {!isOffline && (
+                    <label
+                      className={`inline-flex items-center gap-1.5 rounded-lg text-xs font-medium px-3 py-1.5 transition-colors cursor-pointer ${
+                        isIncomplete
+                          ? 'bg-amber-600 hover:bg-amber-700 text-white'
+                          : 'border border-sky-200 bg-white hover:bg-sky-100 text-sky-800'
+                      }`}
+                    >
+                      <Upload className={`w-3.5 h-3.5 ${isIncomplete ? '' : 'text-sky-600'}`} />
+                      <span>
+                        {isUploading
+                          ? t('uploadingPdf')
+                          : c.pdf_r2_key
+                            ? t('replacePdf')
+                            : t('uploadCertPdf')}
+                      </span>
                       <input
                         type="file"
                         accept="application/pdf,.pdf"
@@ -415,6 +593,7 @@ export function ProfilePage({ isOffline }: ProfilePageProps) {
             );
           })}
         </ul>
+        )}
       </div>
 
       {/* QR Code Zoom Modal for effortless scanning at dive centers */}
