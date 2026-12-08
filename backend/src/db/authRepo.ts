@@ -194,6 +194,8 @@ export function createD1AuthRepository(db: D1Database): AuthRepository {
 
       // Cascade delete all user-owned records
       await db.batch([
+        db.prepare('DELETE FROM dive_species_sightings WHERE user_id = ?').bind(id),
+        db.prepare('DELETE FROM dive_photos WHERE user_id = ?').bind(id),
         db.prepare('DELETE FROM dives WHERE user_id = ?').bind(id),
         db.prepare('DELETE FROM dive_sites WHERE user_id = ?').bind(id),
         db.prepare('DELETE FROM dive_centers WHERE user_id = ?').bind(id),

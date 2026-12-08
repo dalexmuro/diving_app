@@ -13,6 +13,103 @@ export type SeaState = 'calm' | 'slight' | 'moderate' | 'rough';
 export type WeatherCondition = 'sunny' | 'cloudy' | 'rainy' | 'windy';
 export type CurrentStrength = 'none' | 'weak' | 'moderate' | 'strong';
 export type DiveMood = 'relaxed' | 'focused' | 'tired' | 'stressed';
+export type PhotoAiStatus = 'pending' | 'done' | 'failed';
+export type SpeciesCategory =
+  | 'fish'
+  | 'mollusk'
+  | 'crustacean'
+  | 'cnidarian'
+  | 'echinoderm'
+  | 'reptile'
+  | 'mammal'
+  | 'flora'
+  | 'other';
+export type SightingConfidence = 'high' | 'medium' | 'low';
+
+export interface DiveSightingRecord {
+  id: string;
+  dive_id: string;
+  photo_id: string | null;
+  species_id: string;
+  scientific_name: string;
+  common_name_fr: string | null;
+  common_name_es: string | null;
+  category: SpeciesCategory;
+  confidence: SightingConfidence | null;
+  confirmed_by_user: number;
+  notes: string | null;
+  created_at: string;
+}
+
+export interface DivePhotoRecord {
+  id: string;
+  user_id: string;
+  dive_id: string;
+  r2_key: string;
+  thumb_r2_key: string | null;
+  mime_type: string;
+  size_bytes: number;
+  caption: string | null;
+  ai_status: PhotoAiStatus;
+  ai_error: string | null;
+  created_at: string;
+  sightings?: DiveSightingRecord[];
+}
+
+export interface SpeciesRecord {
+  id: string;
+  scientific_name: string;
+  common_name_fr: string | null;
+  common_name_es: string | null;
+  category: SpeciesCategory;
+  created_at: string;
+}
+
+export interface SpeciesSummaryRecord {
+  id: string;
+  scientific_name: string;
+  common_name_fr: string | null;
+  common_name_es: string | null;
+  category: SpeciesCategory;
+  sighting_count: number;
+  dive_count: number;
+  confirmed_count: number;
+  first_seen_at: string | null;
+  last_seen_at: string | null;
+  avg_depth_m: number | null;
+  max_depth_m: number | null;
+  sample_photo_id: string | null;
+  sites: string[];
+}
+
+export interface SpeciesDetailRecord extends SpeciesSummaryRecord {
+  site_stats: Array<{
+    site_id: string | null;
+    name: string;
+    country: string | null;
+    latitude: number | null;
+    longitude: number | null;
+    dive_count: number;
+  }>;
+  dives: Array<{
+    dive_id: string;
+    log_number: number | null;
+    started_at: string;
+    site_name: string | null;
+    max_depth_m: number;
+    duration_s: number;
+    photo_ids: string[];
+  }>;
+  photos: Array<{
+    photo_id: string;
+    dive_id: string;
+    started_at: string;
+    site_name: string | null;
+    caption: string | null;
+    confidence: SightingConfidence | null;
+    confirmed_by_user: number;
+  }>;
+}
 
 export interface DecoStop {
   depth_m: number;
@@ -799,6 +896,665 @@ export function createD1Repository(db: D1Database, userId: string = DEFAULT_OWNE
         .bind(id, userId)
         .run();
       return (res.meta?.changes ?? 0) > 0;
+    },
+
+    // --- Dive Photos (per-user R2 metadata) ---
+    async listDivePhotos(diveId: string): Promise<DivePhotoRecord[]> {
+      const { results: photos } = await db
+        .prepare(
+          `SELECT id, user_id, dive_id, r2_key, thumb_r2_key, mime_type, size_bytes,
+                  caption, ai_status, ai_error, created_at
+           FROM dive_photos
+           WHERE user_id = ? AND dive_id = ?
+           ORDER BY created_at ASC`,
+        )
+        .bind(userId, diveId)
+        .all<DivePhotoRecord>();
+
+      const photoList = photos ?? [];
+      if (photoList.length === 0) return [];
+
+      const { results: sightings } = await db
+        .prepare(
+          `SELECT s.id, s.dive_id, s.photo_id, s.species_id,
+                  c.scientific_name, c.common_name_fr, c.common_name_es, c.category,
+                  s.confidence, s.confirmed_by_user, s.notes, s.created_at
+           FROM dive_species_sightings s
+           INNER JOIN species_catalog c ON c.id = s.species_id
+           WHERE s.user_id = ? AND s.dive_id = ? AND s.photo_id IS NOT NULL
+           ORDER BY s.created_at ASC`,
+        )
+        .bind(userId, diveId)
+        .all<DiveSightingRecord>();
+
+      const byPhoto = new Map<string, DiveSightingRecord[]>();
+      for (const s of sightings ?? []) {
+        if (!s.photo_id) continue;
+        const arr = byPhoto.get(s.photo_id) ?? [];
+        arr.push(s);
+        byPhoto.set(s.photo_id, arr);
+      }
+
+      return photoList.map((p) => ({
+        ...p,
+        sightings: byPhoto.get(p.id) ?? [],
+      }));
+    },
+
+    async getPhotoById(photoId: string): Promise<DivePhotoRecord | null> {
+      const row = await db
+        .prepare(
+          `SELECT id, user_id, dive_id, r2_key, thumb_r2_key, mime_type, size_bytes,
+                  caption, ai_status, ai_error, created_at
+           FROM dive_photos
+           WHERE id = ? AND user_id = ?`,
+        )
+        .bind(photoId, userId)
+        .first<DivePhotoRecord>();
+      return row ?? null;
+    },
+
+    async createDivePhoto(input: {
+      id: string;
+      dive_id: string;
+      r2_key: string;
+      thumb_r2_key?: string | null;
+      mime_type: string;
+      size_bytes: number;
+      caption?: string | null;
+      ai_status?: PhotoAiStatus;
+    }): Promise<DivePhotoRecord | null> {
+      const ownedDive = await db
+        .prepare('SELECT id FROM dives WHERE id = ? AND user_id = ? LIMIT 1')
+        .bind(input.dive_id, userId)
+        .first<{ id: string }>();
+      if (!ownedDive) return null;
+
+      await db
+        .prepare(
+          `INSERT INTO dive_photos (
+             id, user_id, dive_id, r2_key, thumb_r2_key, mime_type, size_bytes, caption, ai_status
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          input.id,
+          userId,
+          input.dive_id,
+          input.r2_key,
+          input.thumb_r2_key ?? null,
+          input.mime_type,
+          input.size_bytes,
+          input.caption?.trim() || null,
+          input.ai_status ?? 'pending',
+        )
+        .run();
+
+      const created = await this.getPhotoById(input.id);
+      return created ? { ...created, sightings: [] } : null;
+    },
+
+    async updatePhotoAiStatus(
+      photoId: string,
+      aiStatus: PhotoAiStatus,
+      aiError: string | null = null,
+    ): Promise<void> {
+      await db
+        .prepare('UPDATE dive_photos SET ai_status = ?, ai_error = ? WHERE id = ? AND user_id = ?')
+        .bind(aiStatus, aiError, photoId, userId)
+        .run();
+    },
+
+    async deleteDivePhoto(photoId: string): Promise<DivePhotoRecord | null> {
+      const existing = await this.getPhotoById(photoId);
+      if (!existing) return null;
+      await db
+        .prepare('DELETE FROM dive_photos WHERE id = ? AND user_id = ?')
+        .bind(photoId, userId)
+        .run();
+      return existing;
+    },
+
+    // --- Marine Species & Sightings (per-user) ---
+    async findOrCreateSpecies(input: {
+      scientific_name: string;
+      common_name_fr?: string | null;
+      common_name_es?: string | null;
+      category?: SpeciesCategory;
+    }): Promise<SpeciesRecord> {
+      const sci = input.scientific_name.trim();
+      const existing = await db
+        .prepare(
+          'SELECT id, scientific_name, common_name_fr, common_name_es, category, created_at FROM species_catalog WHERE lower(scientific_name) = lower(?) LIMIT 1',
+        )
+        .bind(sci)
+        .first<SpeciesRecord>();
+
+      if (existing) {
+        const nextFr = existing.common_name_fr || input.common_name_fr?.trim() || null;
+        const nextEs = existing.common_name_es || input.common_name_es?.trim() || null;
+        const nextCat =
+          existing.category === 'other' && input.category && input.category !== 'other'
+            ? input.category
+            : existing.category;
+        if (
+          nextFr !== existing.common_name_fr ||
+          nextEs !== existing.common_name_es ||
+          nextCat !== existing.category
+        ) {
+          await db
+            .prepare(
+              'UPDATE species_catalog SET common_name_fr = ?, common_name_es = ?, category = ? WHERE id = ?',
+            )
+            .bind(nextFr, nextEs, nextCat, existing.id)
+            .run();
+        }
+        return { ...existing, common_name_fr: nextFr, common_name_es: nextEs, category: nextCat };
+      }
+
+      const id = crypto.randomUUID();
+      const fr = input.common_name_fr?.trim() || null;
+      const es = input.common_name_es?.trim() || null;
+      const category: SpeciesCategory = input.category ?? 'other';
+      await db
+        .prepare(
+          `INSERT INTO species_catalog (id, scientific_name, common_name_fr, common_name_es, category)
+           VALUES (?, ?, ?, ?, ?)`,
+        )
+        .bind(id, sci, fr, es, category)
+        .run();
+      return (await db
+        .prepare(
+          'SELECT id, scientific_name, common_name_fr, common_name_es, category, created_at FROM species_catalog WHERE id = ?',
+        )
+        .bind(id)
+        .first<SpeciesRecord>())!;
+    },
+
+    async listPhotoSightings(photoId: string): Promise<DiveSightingRecord[]> {
+      const { results } = await db
+        .prepare(
+          `SELECT s.id, s.dive_id, s.photo_id, s.species_id,
+                  c.scientific_name, c.common_name_fr, c.common_name_es, c.category,
+                  s.confidence, s.confirmed_by_user, s.notes, s.created_at
+           FROM dive_species_sightings s
+           INNER JOIN species_catalog c ON c.id = s.species_id
+           WHERE s.user_id = ? AND s.photo_id = ?
+           ORDER BY s.created_at ASC`,
+        )
+        .bind(userId, photoId)
+        .all<DiveSightingRecord>();
+      return results ?? [];
+    },
+
+    async replacePhotoAiSightings(
+      diveId: string,
+      photoId: string,
+      items: Array<{
+        scientific_name: string;
+        common_name_fr: string;
+        common_name_es: string;
+        category: SpeciesCategory;
+        confidence: SightingConfidence;
+      }>,
+    ): Promise<DiveSightingRecord[]> {
+      const photo = await this.getPhotoById(photoId);
+      if (!photo || photo.dive_id !== diveId) return [];
+
+      // Keep user-confirmed sightings; replace only unconfirmed AI suggestions
+      await db
+        .prepare(
+          'DELETE FROM dive_species_sightings WHERE user_id = ? AND photo_id = ? AND confirmed_by_user = 0',
+        )
+        .bind(userId, photoId)
+        .run();
+
+      const confirmedRows = await db
+        .prepare(
+          'SELECT species_id FROM dive_species_sightings WHERE user_id = ? AND photo_id = ? AND confirmed_by_user = 1',
+        )
+        .bind(userId, photoId)
+        .all<{ species_id: string }>();
+      const confirmedSpeciesIds = new Set((confirmedRows.results ?? []).map((r) => r.species_id));
+
+      for (const item of items) {
+        const species = await this.findOrCreateSpecies({
+          scientific_name: item.scientific_name,
+          common_name_fr: item.common_name_fr,
+          common_name_es: item.common_name_es,
+          category: item.category,
+        });
+        if (confirmedSpeciesIds.has(species.id)) continue;
+
+        await db
+          .prepare(
+            `INSERT INTO dive_species_sightings (
+               id, user_id, dive_id, photo_id, species_id, confidence, confirmed_by_user
+             ) VALUES (?, ?, ?, ?, ?, ?, 0)`,
+          )
+          .bind(crypto.randomUUID(), userId, diveId, photoId, species.id, item.confidence)
+          .run();
+      }
+
+      await this.updatePhotoAiStatus(photoId, 'done', null);
+      return this.listPhotoSightings(photoId);
+    },
+
+    async addManualSighting(input: {
+      dive_id: string;
+      photo_id?: string | null;
+      scientific_name: string;
+      common_name_fr?: string | null;
+      common_name_es?: string | null;
+      category?: SpeciesCategory;
+      notes?: string | null;
+    }): Promise<DiveSightingRecord | null> {
+      const ownedDive = await db
+        .prepare('SELECT id FROM dives WHERE id = ? AND user_id = ? LIMIT 1')
+        .bind(input.dive_id, userId)
+        .first<{ id: string }>();
+      if (!ownedDive) return null;
+
+      let verifiedPhotoId: string | null = null;
+      if (input.photo_id) {
+        const photo = await this.getPhotoById(input.photo_id);
+        if (!photo || photo.dive_id !== input.dive_id) return null;
+        verifiedPhotoId = photo.id;
+      }
+
+      const species = await this.findOrCreateSpecies({
+        scientific_name: input.scientific_name,
+        common_name_fr: input.common_name_fr,
+        common_name_es: input.common_name_es,
+        category: input.category,
+      });
+
+      const id = crypto.randomUUID();
+      await db
+        .prepare(
+          `INSERT INTO dive_species_sightings (
+             id, user_id, dive_id, photo_id, species_id, confidence, confirmed_by_user, notes
+           ) VALUES (?, ?, ?, ?, ?, 'high', 1, ?)`,
+        )
+        .bind(id, userId, input.dive_id, verifiedPhotoId, species.id, input.notes?.trim() || null)
+        .run();
+
+      return (
+        (await db
+          .prepare(
+            `SELECT s.id, s.dive_id, s.photo_id, s.species_id,
+                    c.scientific_name, c.common_name_fr, c.common_name_es, c.category,
+                    s.confidence, s.confirmed_by_user, s.notes, s.created_at
+             FROM dive_species_sightings s
+             INNER JOIN species_catalog c ON c.id = s.species_id
+             WHERE s.id = ? AND s.user_id = ?`,
+          )
+          .bind(id, userId)
+          .first<DiveSightingRecord>()) ?? null
+      );
+    },
+
+    async updateSighting(
+      sightingId: string,
+      patch: {
+        confirmed_by_user?: boolean | number;
+        notes?: string | null;
+        scientific_name?: string;
+        common_name_fr?: string | null;
+        common_name_es?: string | null;
+        category?: SpeciesCategory;
+      },
+    ): Promise<DiveSightingRecord | null> {
+      const existing = await db
+        .prepare('SELECT id, species_id, confirmed_by_user, notes FROM dive_species_sightings WHERE id = ? AND user_id = ?')
+        .bind(sightingId, userId)
+        .first<{ id: string; species_id: string; confirmed_by_user: number; notes: string | null }>();
+      if (!existing) return null;
+
+      let nextSpeciesId = existing.species_id;
+      if (patch.scientific_name?.trim()) {
+        const sp = await this.findOrCreateSpecies({
+          scientific_name: patch.scientific_name,
+          common_name_fr: patch.common_name_fr,
+          common_name_es: patch.common_name_es,
+          category: patch.category,
+        });
+        nextSpeciesId = sp.id;
+      } else if (
+        patch.common_name_fr !== undefined ||
+        patch.common_name_es !== undefined ||
+        patch.category !== undefined
+      ) {
+        const curSp = await db
+          .prepare('SELECT id, common_name_fr, common_name_es, category FROM species_catalog WHERE id = ?')
+          .bind(existing.species_id)
+          .first<{ id: string; common_name_fr: string | null; common_name_es: string | null; category: SpeciesCategory }>();
+        if (curSp) {
+          await db
+            .prepare('UPDATE species_catalog SET common_name_fr = ?, common_name_es = ?, category = ? WHERE id = ?')
+            .bind(
+              patch.common_name_fr !== undefined ? patch.common_name_fr?.trim() || null : curSp.common_name_fr,
+              patch.common_name_es !== undefined ? patch.common_name_es?.trim() || null : curSp.common_name_es,
+              patch.category ?? curSp.category,
+              curSp.id,
+            )
+            .run();
+        }
+      }
+
+      const nextConfirmed =
+        patch.confirmed_by_user !== undefined
+          ? patch.confirmed_by_user
+            ? 1
+            : 0
+          : existing.confirmed_by_user;
+      const nextNotes = patch.notes !== undefined ? patch.notes?.trim() || null : existing.notes;
+
+      await db
+        .prepare(
+          'UPDATE dive_species_sightings SET species_id = ?, confirmed_by_user = ?, notes = ? WHERE id = ? AND user_id = ?',
+        )
+        .bind(nextSpeciesId, nextConfirmed, nextNotes, sightingId, userId)
+        .run();
+
+      return (
+        (await db
+          .prepare(
+            `SELECT s.id, s.dive_id, s.photo_id, s.species_id,
+                    c.scientific_name, c.common_name_fr, c.common_name_es, c.category,
+                    s.confidence, s.confirmed_by_user, s.notes, s.created_at
+             FROM dive_species_sightings s
+             INNER JOIN species_catalog c ON c.id = s.species_id
+             WHERE s.id = ? AND s.user_id = ?`,
+          )
+          .bind(sightingId, userId)
+          .first<DiveSightingRecord>()) ?? null
+      );
+    },
+
+    async deleteSighting(sightingId: string): Promise<boolean> {
+      const res = await db
+        .prepare('DELETE FROM dive_species_sightings WHERE id = ? AND user_id = ?')
+        .bind(sightingId, userId)
+        .run();
+      return (res.meta?.changes ?? 0) > 0;
+    },
+
+    async listUserSpecies(): Promise<SpeciesSummaryRecord[]> {
+      const { results } = await db
+        .prepare(
+          `SELECT s.species_id,
+                  c.scientific_name, c.common_name_fr, c.common_name_es, c.category,
+                  s.dive_id, s.photo_id, s.confirmed_by_user,
+                  d.started_at, d.max_depth_m, d.avg_depth_m,
+                  st.name AS site_name
+           FROM dive_species_sightings s
+           INNER JOIN species_catalog c ON c.id = s.species_id
+           INNER JOIN dives d ON d.id = s.dive_id AND d.user_id = s.user_id
+           LEFT JOIN dive_sites st ON st.id = d.site_id AND st.user_id = d.user_id
+           WHERE s.user_id = ?
+           ORDER BY d.started_at DESC, s.created_at DESC`,
+        )
+        .bind(userId)
+        .all<{
+          species_id: string;
+          scientific_name: string;
+          common_name_fr: string | null;
+          common_name_es: string | null;
+          category: SpeciesCategory;
+          dive_id: string;
+          photo_id: string | null;
+          confirmed_by_user: number;
+          started_at: string;
+          max_depth_m: number;
+          avg_depth_m: number | null;
+          site_name: string | null;
+        }>();
+
+      const map = new Map<
+        string,
+        {
+          id: string;
+          scientific_name: string;
+          common_name_fr: string | null;
+          common_name_es: string | null;
+          category: SpeciesCategory;
+          sighting_count: number;
+          confirmed_count: number;
+          diveIds: Set<string>;
+          sites: Set<string>;
+          first_seen_at: string | null;
+          last_seen_at: string | null;
+          depths: number[];
+          max_depth_m: number | null;
+          sample_photo_id: string | null;
+        }
+      >();
+
+      for (const r of results ?? []) {
+        let acc = map.get(r.species_id);
+        if (!acc) {
+          acc = {
+            id: r.species_id,
+            scientific_name: r.scientific_name,
+            common_name_fr: r.common_name_fr,
+            common_name_es: r.common_name_es,
+            category: r.category,
+            sighting_count: 0,
+            confirmed_count: 0,
+            diveIds: new Set(),
+            sites: new Set(),
+            first_seen_at: r.started_at,
+            last_seen_at: r.started_at,
+            depths: [],
+            max_depth_m: null,
+            sample_photo_id: null,
+          };
+          map.set(r.species_id, acc);
+        }
+        acc.sighting_count += 1;
+        if (r.confirmed_by_user === 1) acc.confirmed_count += 1;
+        if (!acc.diveIds.has(r.dive_id)) {
+          acc.diveIds.add(r.dive_id);
+          acc.depths.push(r.avg_depth_m ?? r.max_depth_m);
+          acc.max_depth_m =
+            acc.max_depth_m === null ? r.max_depth_m : Math.max(acc.max_depth_m, r.max_depth_m);
+        }
+        if (r.site_name) acc.sites.add(r.site_name);
+        if (!acc.first_seen_at || r.started_at < acc.first_seen_at) acc.first_seen_at = r.started_at;
+        if (!acc.last_seen_at || r.started_at > acc.last_seen_at) acc.last_seen_at = r.started_at;
+        if (!acc.sample_photo_id && r.photo_id) acc.sample_photo_id = r.photo_id;
+      }
+
+      return [...map.values()]
+        .map((acc) => ({
+          id: acc.id,
+          scientific_name: acc.scientific_name,
+          common_name_fr: acc.common_name_fr,
+          common_name_es: acc.common_name_es,
+          category: acc.category,
+          sighting_count: acc.sighting_count,
+          dive_count: acc.diveIds.size,
+          confirmed_count: acc.confirmed_count,
+          first_seen_at: acc.first_seen_at,
+          last_seen_at: acc.last_seen_at,
+          avg_depth_m:
+            acc.depths.length > 0
+              ? Math.round((acc.depths.reduce((a, b) => a + b, 0) / acc.depths.length) * 10) / 10
+              : null,
+          max_depth_m: acc.max_depth_m,
+          sample_photo_id: acc.sample_photo_id,
+          sites: [...acc.sites].sort((a, b) => a.localeCompare(b)),
+        }))
+        .sort((a, b) => b.dive_count - a.dive_count || b.sighting_count - a.sighting_count);
+    },
+
+    async getUserSpeciesDetail(speciesId: string): Promise<SpeciesDetailRecord | null> {
+      const { results } = await db
+        .prepare(
+          `SELECT s.species_id,
+                  c.scientific_name, c.common_name_fr, c.common_name_es, c.category,
+                  s.dive_id, s.photo_id, s.confidence, s.confirmed_by_user,
+                  p.caption AS photo_caption,
+                  d.log_number, d.started_at, d.duration_s, d.max_depth_m, d.avg_depth_m,
+                  d.site_id, st.name AS site_name, st.country AS site_country,
+                  st.latitude AS site_latitude, st.longitude AS site_longitude
+           FROM dive_species_sightings s
+           INNER JOIN species_catalog c ON c.id = s.species_id
+           INNER JOIN dives d ON d.id = s.dive_id AND d.user_id = s.user_id
+           LEFT JOIN dive_photos p ON p.id = s.photo_id AND p.user_id = s.user_id
+           LEFT JOIN dive_sites st ON st.id = d.site_id AND st.user_id = d.user_id
+           WHERE s.user_id = ? AND s.species_id = ?
+           ORDER BY d.started_at DESC, s.created_at DESC`,
+        )
+        .bind(userId, speciesId)
+        .all<{
+          species_id: string;
+          scientific_name: string;
+          common_name_fr: string | null;
+          common_name_es: string | null;
+          category: SpeciesCategory;
+          dive_id: string;
+          photo_id: string | null;
+          confidence: SightingConfidence | null;
+          confirmed_by_user: number;
+          photo_caption: string | null;
+          log_number: number | null;
+          started_at: string;
+          duration_s: number;
+          max_depth_m: number;
+          avg_depth_m: number | null;
+          site_id: string | null;
+          site_name: string | null;
+          site_country: string | null;
+          site_latitude: number | null;
+          site_longitude: number | null;
+        }>();
+
+      const rows = results ?? [];
+      if (rows.length === 0) return null;
+
+      const first = rows[0];
+      const diveMap = new Map<
+        string,
+        {
+          dive_id: string;
+          log_number: number | null;
+          started_at: string;
+          site_name: string | null;
+          max_depth_m: number;
+          avg_depth_m: number | null;
+          duration_s: number;
+          photo_ids: string[];
+        }
+      >();
+      const siteMap = new Map<
+        string,
+        {
+          site_id: string | null;
+          name: string;
+          country: string | null;
+          latitude: number | null;
+          longitude: number | null;
+          diveIds: Set<string>;
+        }
+      >();
+      const photos: SpeciesDetailRecord['photos'] = [];
+      const seenPhotos = new Set<string>();
+      let confirmedCount = 0;
+      let firstSeenAt = first.started_at;
+      let lastSeenAt = first.started_at;
+
+      for (const r of rows) {
+        if (r.confirmed_by_user === 1) confirmedCount += 1;
+        if (r.started_at < firstSeenAt) firstSeenAt = r.started_at;
+        if (r.started_at > lastSeenAt) lastSeenAt = r.started_at;
+
+        let dEntry = diveMap.get(r.dive_id);
+        if (!dEntry) {
+          dEntry = {
+            dive_id: r.dive_id,
+            log_number: r.log_number,
+            started_at: r.started_at,
+            site_name: r.site_name,
+            max_depth_m: r.max_depth_m,
+            avg_depth_m: r.avg_depth_m,
+            duration_s: r.duration_s,
+            photo_ids: [],
+          };
+          diveMap.set(r.dive_id, dEntry);
+        }
+        if (r.photo_id && !dEntry.photo_ids.includes(r.photo_id)) {
+          dEntry.photo_ids.push(r.photo_id);
+        }
+
+        if (r.site_name) {
+          const siteKey = r.site_id ?? r.site_name.toLowerCase();
+          let sEntry = siteMap.get(siteKey);
+          if (!sEntry) {
+            sEntry = {
+              site_id: r.site_id,
+              name: r.site_name,
+              country: r.site_country,
+              latitude: r.site_latitude,
+              longitude: r.site_longitude,
+              diveIds: new Set(),
+            };
+            siteMap.set(siteKey, sEntry);
+          }
+          sEntry.diveIds.add(r.dive_id);
+        }
+
+        if (r.photo_id && !seenPhotos.has(r.photo_id)) {
+          seenPhotos.add(r.photo_id);
+          photos.push({
+            photo_id: r.photo_id,
+            dive_id: r.dive_id,
+            started_at: r.started_at,
+            site_name: r.site_name,
+            caption: r.photo_caption,
+            confidence: r.confidence,
+            confirmed_by_user: r.confirmed_by_user,
+          });
+        }
+      }
+
+      const divesArr = [...diveMap.values()];
+      const depths = divesArr.map((d) => d.avg_depth_m ?? d.max_depth_m);
+      const maxDepthM = Math.max(...divesArr.map((d) => d.max_depth_m));
+      const avgDepthM =
+        depths.length > 0
+          ? Math.round((depths.reduce((a, b) => a + b, 0) / depths.length) * 10) / 10
+          : null;
+      const siteStats = [...siteMap.values()]
+        .map((s) => ({
+          site_id: s.site_id,
+          name: s.name,
+          country: s.country,
+          latitude: s.latitude,
+          longitude: s.longitude,
+          dive_count: s.diveIds.size,
+        }))
+        .sort((a, b) => b.dive_count - a.dive_count || a.name.localeCompare(b.name));
+
+      return {
+        id: first.species_id,
+        scientific_name: first.scientific_name,
+        common_name_fr: first.common_name_fr,
+        common_name_es: first.common_name_es,
+        category: first.category,
+        sighting_count: rows.length,
+        dive_count: divesArr.length,
+        confirmed_count: confirmedCount,
+        first_seen_at: firstSeenAt,
+        last_seen_at: lastSeenAt,
+        avg_depth_m: avgDepthM,
+        max_depth_m: maxDepthM,
+        sample_photo_id: photos[0]?.photo_id ?? null,
+        sites: siteStats.map((s) => s.name),
+        site_stats: siteStats,
+        dives: divesArr.map(({ avg_depth_m: _ignored, ...rest }) => rest),
+        photos,
+      };
     },
 
     // --- Sites ---

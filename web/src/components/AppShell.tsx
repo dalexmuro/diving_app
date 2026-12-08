@@ -3,6 +3,7 @@ import {
   BookOpen,
   Calculator,
   Compass,
+  Fish,
   LayoutDashboard,
   Settings,
   User,
@@ -60,6 +61,7 @@ export function AppShell({
     { id: 'dashboard', label: t('navDashboard'), icon: LayoutDashboard },
     { id: 'logbook', label: t('navLogbook'), icon: BookOpen },
     { id: 'sites', label: t('navSites'), icon: Compass },
+    { id: 'species', label: t('navSpecies'), icon: Fish },
   ];
 
   const secondaryTabs: Array<{ id: AppView; label: string; icon: typeof Backpack }> = [

@@ -22,7 +22,9 @@ const migrationSql =
   '\n' +
   readFileSync(resolve(here, '../migrations/0008_ffessm_sync.sql'), 'utf8') +
   '\n' +
-  readFileSync(resolve(here, '../migrations/0009_multi_user.sql'), 'utf8');
+  readFileSync(resolve(here, '../migrations/0009_multi_user.sql'), 'utf8') +
+  '\n' +
+  readFileSync(resolve(here, '../migrations/0010_photos_and_species.sql'), 'utf8');
 
 describe('D1 schema migrations (0001 + 0002)', () => {
   it('creates all expected tables and default user settings', () => {
@@ -40,11 +42,14 @@ describe('D1 schema migrations (0001 + 0002)', () => {
       'certifications',
       'dive_centers',
       'dive_computers',
+      'dive_photos',
       'dive_samples',
       'dive_sites',
+      'dive_species_sightings',
       'diver_profile',
       'dives',
       'gear_items',
+      'species_catalog',
       'suunto_tokens',
       'user_settings',
       'users',

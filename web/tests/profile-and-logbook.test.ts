@@ -4,8 +4,9 @@ import {
   findNearestProfilePoint,
   interpolateProfilePoint,
 } from '../src/charts/profileGeometry';
+import { filterSpeciesList } from '../src/pages/SpeciesPage';
 import { extractAvailableYears, filterDives } from '../src/services/logbookFilter';
-import { type DiveSummary } from '../src/types/domain';
+import { type DiveSummary, type SpeciesSummary } from '../src/types/domain';
 
 describe('Interactive dive profile geometry & >15 m/min red violations', () => {
   it('flags ascent segments exceeding threshold, interpolates tank pressure, and snaps click to nearest point', () => {
@@ -179,5 +180,52 @@ describe('Logbook search and multi-criteria filtering', () => {
     expect(
       filterDives(sampleDives, { query: 'claire', year: '2025', gas: 'all', depthBand: 'all' }),
     ).toHaveLength(0);
+  });
+
+  it('filters species catalog by FR/ES/scientific name, site name, and category', () => {
+    const sampleSpecies: SpeciesSummary[] = [
+      {
+        id: 'sp-1',
+        scientific_name: 'Octopus vulgaris',
+        common_name_fr: 'Poulpe commun',
+        common_name_es: 'Pulpo común',
+        category: 'mollusk',
+        sighting_count: 3,
+        dive_count: 2,
+        confirmed_count: 2,
+        first_seen_at: '2026-06-01T10:00:00Z',
+        last_seen_at: '2026-08-01T10:00:00Z',
+        avg_depth_m: 14.5,
+        max_depth_m: 19,
+        sample_photo_id: 'p1',
+        sites: ['La Gabinière', 'Cap Taillat'],
+      },
+      {
+        id: 'sp-2',
+        scientific_name: 'Epinephelus marginatus',
+        common_name_fr: 'Mérou brun',
+        common_name_es: 'Mero',
+        category: 'fish',
+        sighting_count: 5,
+        dive_count: 4,
+        confirmed_count: 4,
+        first_seen_at: '2026-05-01T10:00:00Z',
+        last_seen_at: '2026-09-01T10:00:00Z',
+        avg_depth_m: 22,
+        max_depth_m: 30,
+        sample_photo_id: 'p2',
+        sites: ['La Gabinière'],
+      },
+    ];
+
+    // Accent-insensitive FR search
+    expect(filterSpeciesList(sampleSpecies, 'merou', 'all').map((s) => s.id)).toEqual(['sp-2']);
+    // ES search
+    expect(filterSpeciesList(sampleSpecies, 'pulpo', 'all').map((s) => s.id)).toEqual(['sp-1']);
+    // Site search
+    expect(filterSpeciesList(sampleSpecies, 'gabiniere', 'all')).toHaveLength(2);
+    // Category filter
+    expect(filterSpeciesList(sampleSpecies, '', 'mollusk').map((s) => s.id)).toEqual(['sp-1']);
+    expect(filterSpeciesList(sampleSpecies, 'pulpo', 'fish')).toHaveLength(0);
   });
 });

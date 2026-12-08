@@ -27,7 +27,9 @@ const migrationSql =
   '\n' +
   readFileSync(resolve(here, '../migrations/0008_ffessm_sync.sql'), 'utf8') +
   '\n' +
-  readFileSync(resolve(here, '../migrations/0009_multi_user.sql'), 'utf8');
+  readFileSync(resolve(here, '../migrations/0009_multi_user.sql'), 'utf8') +
+  '\n' +
+  readFileSync(resolve(here, '../migrations/0010_photos_and_species.sql'), 'utf8');
 
 const DUMMY_ENV: FullBackendEnv = {
   APP_JWT_SECRET: 'dummy_jwt_secret_for_api_tests',
@@ -601,5 +603,178 @@ describe('REST API, R2 archival, and non-destructive Suunto sync', () => {
     expect(delUserRes?.status).toBe(200);
     expect((await repoForUser(userB.id).listDives()).length).toBe(0);
     expect((await ownerRepo.listDives()).length).toBe(1);
+  });
+
+  it('stores, serves, and deletes dive photos in R2 with strict per-user isolation', async () => {
+    const db = createTestD1();
+    const authRepo = createD1AuthRepository(db);
+    const ownerRepo = createD1Repository(db, 'owner');
+    const repoForUser = (uid: string) => createD1Repository(db, uid);
+
+    const r2Store = new Map<string, Uint8Array>();
+    const bucket = {
+      async put(key: string, val: Uint8Array | ArrayBuffer) {
+        r2Store.set(key, val instanceof Uint8Array ? val : new Uint8Array(val));
+      },
+      async get(key: string) {
+        const data = r2Store.get(key);
+        if (!data) return null;
+        return {
+          body: new ReadableStream({
+            start(controller) {
+              controller.enqueue(data);
+              controller.close();
+            },
+          }),
+          async arrayBuffer() {
+            return data.slice().buffer;
+          },
+        };
+      },
+      async delete(key: string) {
+        r2Store.delete(key);
+      },
+    };
+
+    const ownerToken = await signJwt(
+      { sub: 'owner', userId: 'owner', email: DUMMY_ENV.APP_USER_EMAIL, role: 'admin', purpose: 'session' },
+      DUMMY_ENV.APP_JWT_SECRET,
+    );
+    const ownerHeaders = { Authorization: `Bearer ${ownerToken}` };
+
+    const userB = await authRepo.createUser({ email: 'buddy2@example.com' });
+    const userBToken = await signJwt(
+      { sub: userB.id, userId: userB.id, email: userB.email, role: 'user', purpose: 'session' },
+      DUMMY_ENV.APP_JWT_SECRET,
+    );
+    const userBHeaders = { Authorization: `Bearer ${userBToken}` };
+
+    // 1. Owner creates a dive
+    const diveRes = await handleApiRoutes({
+      request: new Request('https://diving.example.com/api/dives', {
+        method: 'POST',
+        headers: { ...ownerHeaders, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          started_at: '2026-08-10T09:00:00Z',
+          duration_s: 2100,
+          max_depth_m: 18,
+          site_name: 'Octopus Point',
+        }),
+      }),
+      env: DUMMY_ENV,
+      repo: ownerRepo,
+      authRepo,
+      repoForUser,
+      bucket,
+    });
+    expect(diveRes?.status).toBe(201);
+    const diveId = ((await diveRes!.json()) as { dive: { id: string } }).dive.id;
+
+    // 2. Owner uploads a photo + thumbnail
+    const form = new FormData();
+    form.append('file', new File([new Uint8Array([1, 2, 3, 4])], 'octopus.webp', { type: 'image/webp' }));
+    form.append('thumb', new File([new Uint8Array([9, 8])], 'octopus-thumb.webp', { type: 'image/webp' }));
+    form.append('caption', 'Common octopus');
+
+    const uploadRes = await handleApiRoutes({
+      request: new Request(`https://diving.example.com/api/dives/${diveId}/photos`, {
+        method: 'POST',
+        headers: ownerHeaders,
+        body: form,
+      }),
+      env: DUMMY_ENV,
+      repo: ownerRepo,
+      authRepo,
+      repoForUser,
+      bucket,
+    });
+    expect(uploadRes?.status).toBe(201);
+    const uploaded = (await uploadRes!.json()) as {
+      photo: { id: string; r2_key: string; thumb_r2_key: string | null; caption: string | null };
+    };
+    expect(uploaded.photo.r2_key).toContain(`users/owner/photos/${diveId}/`);
+    expect(uploaded.photo.thumb_r2_key).toContain('.thumb.webp');
+    expect(uploaded.photo.caption).toBe('Common octopus');
+    expect(r2Store.size).toBe(2);
+
+    // 3. Owner can list and download full + thumb
+    const listRes = await handleApiRoutes({
+      request: new Request(`https://diving.example.com/api/dives/${diveId}/photos`, {
+        headers: ownerHeaders,
+      }),
+      env: DUMMY_ENV,
+      repo: ownerRepo,
+      authRepo,
+      repoForUser,
+      bucket,
+    });
+    expect(((await listRes!.json()) as { photos: unknown[] }).photos).toHaveLength(1);
+
+    const thumbRes = await handleApiRoutes({
+      request: new Request(`https://diving.example.com/api/photos/${uploaded.photo.id}?thumb=1`, {
+        headers: ownerHeaders,
+      }),
+      env: DUMMY_ENV,
+      repo: ownerRepo,
+      authRepo,
+      repoForUser,
+      bucket,
+    });
+    expect(thumbRes?.status).toBe(200);
+    expect(new Uint8Array(await thumbRes!.arrayBuffer())).toEqual(new Uint8Array([9, 8]));
+
+    // 4. User B cannot list, view, or delete Owner's photo (strict 404)
+    const bList = await handleApiRoutes({
+      request: new Request(`https://diving.example.com/api/dives/${diveId}/photos`, {
+        headers: userBHeaders,
+      }),
+      env: DUMMY_ENV,
+      repo: ownerRepo,
+      authRepo,
+      repoForUser,
+      bucket,
+    });
+    expect(bList?.status).toBe(404);
+
+    const bGet = await handleApiRoutes({
+      request: new Request(`https://diving.example.com/api/photos/${uploaded.photo.id}`, {
+        headers: userBHeaders,
+      }),
+      env: DUMMY_ENV,
+      repo: ownerRepo,
+      authRepo,
+      repoForUser,
+      bucket,
+    });
+    expect(bGet?.status).toBe(404);
+
+    const bDelete = await handleApiRoutes({
+      request: new Request(`https://diving.example.com/api/photos/${uploaded.photo.id}`, {
+        method: 'DELETE',
+        headers: userBHeaders,
+      }),
+      env: DUMMY_ENV,
+      repo: ownerRepo,
+      authRepo,
+      repoForUser,
+      bucket,
+    });
+    expect(bDelete?.status).toBe(404);
+
+    // 5. Owner deletes photo -> both R2 objects & D1 row removed
+    const delPhotoRes = await handleApiRoutes({
+      request: new Request(`https://diving.example.com/api/photos/${uploaded.photo.id}`, {
+        method: 'DELETE',
+        headers: ownerHeaders,
+      }),
+      env: DUMMY_ENV,
+      repo: ownerRepo,
+      authRepo,
+      repoForUser,
+      bucket,
+    });
+    expect(delPhotoRes?.status).toBe(200);
+    expect(r2Store.size).toBe(0);
+    expect((await ownerRepo.listDivePhotos(diveId)).length).toBe(0);
   });
 });
