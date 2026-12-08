@@ -6,6 +6,7 @@ import {
   Loader2,
   Pencil,
   Plus,
+  RefreshCw,
   Sparkles,
   Trash2,
   Upload,
@@ -368,21 +369,39 @@ export function DivePhotosSection({ diveId, isOffline }: DivePhotosSectionProps)
                   </button>
 
                   <div className="absolute top-2 right-2 flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={isAnalyzing}
-                      onClick={() => void handleAnalyzePhoto(photo.id)}
-                      title={t('photosReanalyze')}
-                      aria-label={t('photosReanalyze')}
-                      className="rounded-lg bg-slate-900/75 hover:bg-slate-900 text-white px-2 py-1 text-[11px] font-medium inline-flex items-center gap-1 backdrop-blur-xs cursor-pointer disabled:opacity-60"
-                    >
-                      {isAnalyzing ? (
-                        <Loader2 className="w-3 h-3 animate-spin text-sky-300" />
-                      ) : (
-                        <Sparkles className="w-3 h-3 text-sky-300" />
-                      )}
-                      <span>{isAnalyzing ? t('photosAnalyzing') : t('photosReanalyze')}</span>
-                    </button>
+                    {photo.ai_status === 'done' && !isAnalyzing ? (
+                      <>
+                        <span className="rounded-lg bg-emerald-950/80 border border-emerald-400/35 text-emerald-100 px-2 py-1 text-[11px] font-medium inline-flex items-center gap-1 backdrop-blur-xs">
+                          <Check className="w-3 h-3 text-emerald-400" />
+                          <span>{t('photosAnalyzedBadge')}</span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handleAnalyzePhoto(photo.id)}
+                          title={t('photosRelaunchAi')}
+                          aria-label={t('photosRelaunchAi')}
+                          className="rounded-lg bg-slate-900/75 hover:bg-slate-900 text-sky-300 hover:text-white p-1.5 backdrop-blur-xs transition-colors cursor-pointer"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isAnalyzing}
+                        onClick={() => void handleAnalyzePhoto(photo.id)}
+                        title={t('photosReanalyze')}
+                        aria-label={t('photosReanalyze')}
+                        className="rounded-lg bg-slate-900/75 hover:bg-slate-900 text-white px-2 py-1 text-[11px] font-medium inline-flex items-center gap-1 backdrop-blur-xs cursor-pointer disabled:opacity-60"
+                      >
+                        {isAnalyzing ? (
+                          <Loader2 className="w-3 h-3 animate-spin text-sky-300" />
+                        ) : (
+                          <Sparkles className="w-3 h-3 text-sky-300" />
+                        )}
+                        <span>{isAnalyzing ? t('photosAnalyzing') : t('photosReanalyze')}</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => void handleDeletePhoto(photo.id)}
