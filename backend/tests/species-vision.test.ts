@@ -168,7 +168,7 @@ describe('Gemini Vision marine species parser & client', () => {
       fetcher: mockFetch,
     });
 
-    expect(capturedUrl).toContain('gemini-2.5-flash:generateContent');
+    expect(capturedUrl).toContain('gemini-3.5-flash-lite:generateContent');
     expect(capturedUrl).not.toContain('dummy_gemini_test_key');
     expect(capturedApiKeyHeader).toBe('dummy_gemini_test_key');
     expect(capturedBodyText).toContain('Gabinière');
