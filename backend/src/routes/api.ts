@@ -8,6 +8,7 @@ import {
   type AppRepository,
   type DivePatch,
   type DiverProfileRecord,
+  type SpeciesCategory,
   type UserSettingsRecord,
 } from '../db/repository';
 import { parseSuuntoFit } from '../fit/parser';
@@ -29,6 +30,11 @@ import {
   parseFfessmInfoHtml,
 } from '../services/ffessmSync';
 import {
+  type GeminiEnv,
+  identifyMarineSpecies,
+  normalizeCategory,
+} from '../services/speciesVision';
+import {
   type R2Archiver,
   type SuuntoEnv,
   buildSuuntoAuthorizeUrl,
@@ -38,7 +44,7 @@ import {
 } from '../services/suuntoSync';
 import { type FetchLike } from './auth';
 
-export type FullBackendEnv = AuthEnv & SuuntoEnv;
+export type FullBackendEnv = AuthEnv & SuuntoEnv & GeminiEnv;
 
 function getOrigin(request: Request, env: AuthEnv): string {
   return env.APP_ORIGIN?.replace(/\/$/, '') || new URL(request.url).origin;
@@ -449,8 +455,163 @@ export async function handleApiRoutes(params: {
       if (!photo) {
         return Response.json({ error: 'Failed to store photo metadata' }, { status: 500 });
       }
+
+      // Auto-analyze with Gemini Vision when configured (unless explicitly skipped with analyze=0)
+      const shouldAnalyze = form.get('analyze') !== '0' && Boolean(env.GEMINI_API_KEY?.trim());
+      if (shouldAnalyze) {
+        try {
+          const detected = await identifyMarineSpecies({
+            imageBytes: bytes,
+            mimeType,
+            context: {
+              siteName: dive.site_name,
+              country: dive.site_country,
+              latitude: dive.site_latitude,
+              longitude: dive.site_longitude,
+              maxDepthM: dive.max_depth_m,
+              avgDepthM: dive.avg_depth_m,
+            },
+            env,
+            fetcher,
+          });
+          const sightings = await repo.replacePhotoAiSightings(diveId, photoId, detected);
+          return Response.json(
+            { photo: { ...photo, ai_status: 'done', ai_error: null, sightings } },
+            { status: 201 },
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Species analysis failed';
+          await repo.updatePhotoAiStatus(photoId, 'failed', msg);
+          return Response.json(
+            { photo: { ...photo, ai_status: 'failed', ai_error: msg, sightings: [] } },
+            { status: 201 },
+          );
+        }
+      }
+
       return Response.json({ photo }, { status: 201 });
     }
+  }
+
+  // --- Photo AI Analysis ---
+  const photoAnalyzeMatch = path.match(/^\/api\/photos\/([^/]+)\/analyze$/);
+  if (photoAnalyzeMatch && method === 'POST') {
+    const photoId = decodeURIComponent(photoAnalyzeMatch[1]);
+    if (!env.GEMINI_API_KEY?.trim()) {
+      return Response.json({ error: 'Species AI service is not configured' }, { status: 503 });
+    }
+    const photo = await repo.getPhotoById(photoId);
+    if (!photo || !bucket.get) {
+      return Response.json({ error: 'Photo not found' }, { status: 404 });
+    }
+    const obj = await bucket.get(photo.r2_key);
+    if (!obj) {
+      return Response.json({ error: 'Photo not found in storage' }, { status: 404 });
+    }
+    const dive = await repo.getDiveById(photo.dive_id);
+    const bytes = new Uint8Array(await obj.arrayBuffer());
+    try {
+      const detected = await identifyMarineSpecies({
+        imageBytes: bytes,
+        mimeType: photo.mime_type,
+        context: dive
+          ? {
+              siteName: dive.site_name,
+              country: dive.site_country,
+              latitude: dive.site_latitude,
+              longitude: dive.site_longitude,
+              maxDepthM: dive.max_depth_m,
+              avgDepthM: dive.avg_depth_m,
+            }
+          : undefined,
+        env,
+        fetcher,
+      });
+      const sightings = await repo.replacePhotoAiSightings(photo.dive_id, photo.id, detected);
+      const updated = await repo.getPhotoById(photo.id);
+      return Response.json({
+        photo: updated ? { ...updated, sightings } : { ...photo, ai_status: 'done', sightings },
+        sightings,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Species analysis failed';
+      await repo.updatePhotoAiStatus(photo.id, 'failed', msg);
+      return Response.json({ error: msg }, { status: 502 });
+    }
+  }
+
+  // --- Manual Sightings & Sighting Review (Confirm / Edit / Delete) ---
+  const diveSightingsMatch = path.match(/^\/api\/dives\/([^/]+)\/sightings$/);
+  if (diveSightingsMatch && method === 'POST') {
+    const diveId = decodeURIComponent(diveSightingsMatch[1]);
+    const body = (await request.json().catch(() => null)) as {
+      photo_id?: string | null;
+      scientific_name?: string;
+      common_name_fr?: string | null;
+      common_name_es?: string | null;
+      category?: string;
+      notes?: string | null;
+    } | null;
+    if (!body?.scientific_name?.trim()) {
+      return Response.json({ error: 'scientific_name is required' }, { status: 400 });
+    }
+    const sighting = await repo.addManualSighting({
+      dive_id: diveId,
+      photo_id: body.photo_id ?? null,
+      scientific_name: body.scientific_name,
+      common_name_fr: body.common_name_fr ?? null,
+      common_name_es: body.common_name_es ?? null,
+      category: body.category ? normalizeCategory(body.category) : 'other',
+      notes: body.notes ?? null,
+    });
+    if (!sighting) return Response.json({ error: 'Dive or photo not found' }, { status: 404 });
+    return Response.json({ sighting }, { status: 201 });
+  }
+
+  const sightingIdMatch = path.match(/^\/api\/sightings\/([^/]+)$/);
+  if (sightingIdMatch) {
+    const sightingId = decodeURIComponent(sightingIdMatch[1]);
+    if (method === 'PATCH') {
+      const body = (await request.json().catch(() => null)) as {
+        confirmed_by_user?: boolean | number;
+        notes?: string | null;
+        scientific_name?: string;
+        common_name_fr?: string | null;
+        common_name_es?: string | null;
+        category?: string;
+      } | null;
+      if (!body) return Response.json({ error: 'Invalid JSON body' }, { status: 400 });
+      const sighting = await repo.updateSighting(sightingId, {
+        confirmed_by_user: body.confirmed_by_user,
+        notes: body.notes,
+        scientific_name: body.scientific_name,
+        common_name_fr: body.common_name_fr,
+        common_name_es: body.common_name_es,
+        category: body.category ? (normalizeCategory(body.category) as SpeciesCategory) : undefined,
+      });
+      if (!sighting) return Response.json({ error: 'Sighting not found' }, { status: 404 });
+      return Response.json({ sighting });
+    }
+    if (method === 'DELETE') {
+      const deleted = await repo.deleteSighting(sightingId);
+      return deleted
+        ? Response.json({ ok: true })
+        : Response.json({ error: 'Sighting not found' }, { status: 404 });
+    }
+  }
+
+  // --- Marine Species Catalog & Per-User Sighting Stats ---
+  if (method === 'GET' && path === '/api/species') {
+    const species = await repo.listUserSpecies();
+    return Response.json({ species });
+  }
+
+  const speciesIdMatch = path.match(/^\/api\/species\/([^/]+)$/);
+  if (speciesIdMatch && method === 'GET') {
+    const speciesId = decodeURIComponent(speciesIdMatch[1]);
+    const species = await repo.getUserSpeciesDetail(speciesId);
+    if (!species) return Response.json({ error: 'Species not found' }, { status: 404 });
+    return Response.json({ species });
   }
 
   const photoIdMatch = path.match(/^\/api\/photos\/([^/]+)$/);
