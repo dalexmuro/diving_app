@@ -106,7 +106,6 @@ export function App() {
   const [offlineBrowse, setOfflineBrowse] = useState(false);
   const [userEmail, setUserEmail] = useState<string | undefined>(undefined);
   const [userRole, setUserRole] = useState<UserRole>('user');
-  const [hasCachedData, setHasCachedData] = useState(false);
 
   const [language, setLanguage] = useState<Language>(() => getInitialLanguage());
   const [unitSystem, setUnitSystem] = useState<UnitSystem>('metric');
@@ -304,12 +303,18 @@ export function App() {
         apiClient.checkSession(),
         offlineCache.hasCachedData(),
       ]);
-      setHasCachedData(cached);
       if (session.authenticated) {
         await syncOfflineCacheOwner(session.email);
         setAuthenticated(true);
         setUserEmail(session.email);
         setUserRole(session.role ?? 'user');
+        await loadInitialData();
+      } else if (typeof navigator !== 'undefined' && !navigator.onLine && cached) {
+        // Already had an active session on this device and opened offline
+        const cachedOwner = await offlineCache.getCachedOwnerEmail();
+        if (cachedOwner) setUserEmail(cachedOwner);
+        setOfflineBrowse(true);
+        setIsOffline(true);
         await loadInitialData();
       } else {
         const cachedSettings = await offlineCache.getSettings();
@@ -408,7 +413,6 @@ export function App() {
       setUserRole('user');
       setDives([]);
       setStats(null);
-      setHasCachedData(false);
     });
   }, []);
 
@@ -438,26 +442,7 @@ export function App() {
   if (!authenticated && !offlineBrowse) {
     return (
       <PreferencesContext.Provider value={prefsValue}>
-        <AuthGate
-          hasCachedData={hasCachedData}
-          onAuthenticated={() => {
-            void (async () => {
-              const session = await apiClient.checkSession();
-              if (session.authenticated) {
-                await syncOfflineCacheOwner(session.email);
-                setUserEmail(session.email);
-                setUserRole(session.role ?? 'user');
-              }
-              setAuthenticated(true);
-              await loadInitialData();
-            })();
-          }}
-          onEnterOfflineMode={() => {
-            setOfflineBrowse(true);
-            setIsOffline(true);
-            void loadInitialData();
-          }}
-        />
+        <AuthGate />
         <PwaUpdateBanner isFormDirty={false} />
       </PreferencesContext.Provider>
     );
