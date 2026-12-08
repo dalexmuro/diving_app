@@ -38,6 +38,7 @@ export interface ResolvedUser {
 }
 
 export const SESSION_COOKIE_NAME = 'diving_session';
+export const SESSION_TTL_SECONDS = 60 * 60 * 24 * 30; // 30 days (sliding)
 export const OAUTH_STATE_COOKIE_NAME = 'diving_oauth_state';
 export const WEBAUTHN_CHALLENGE_COOKIE_NAME = 'diving_webauthn_challenge';
 
@@ -75,7 +76,7 @@ async function importHmacKey(secret: string): Promise<CryptoKey> {
 export async function signJwt(
   payload: Omit<SessionPayload, 'iat' | 'exp'>,
   secret: string,
-  ttlSeconds = 60 * 60 * 24 * 7,
+  ttlSeconds = SESSION_TTL_SECONDS,
 ): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   const fullPayload: SessionPayload = {

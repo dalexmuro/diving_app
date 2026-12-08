@@ -1,8 +1,6 @@
 import {
-  Check,
   Download,
   FileUp,
-  Fingerprint,
   Hourglass,
   Info,
   Link2,
@@ -226,7 +224,6 @@ export function SettingsPage({
   const [limitInput, setLimitInput] = useState(String(ascentLimitMMin));
   const [suuntoConnected, setSuuntoConnected] = useState(false);
   const [syncing, setSyncing] = useState(false);
-  const [passkeyDone, setPasskeyDone] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{ text: string; isError: boolean } | null>(
     null,
   );
@@ -259,9 +256,6 @@ export function SettingsPage({
   useEffect(() => {
     if (isOffline) return;
     void apiClient.getSuuntoStatus().then((st) => setSuuntoConnected(st.connected));
-    void apiClient.checkSession().then((s) => {
-      if (s.hasPasskey) setPasskeyDone(true);
-    });
     if (userRole === 'admin') {
       void apiClient
         .listUsers()
@@ -347,19 +341,6 @@ export function SettingsPage({
       });
     } finally {
       setSyncing(false);
-    }
-  }
-
-  async function handleRegisterFingerprint() {
-    setStatusMessage(null);
-    try {
-      await apiClient.registerPasskey();
-      setPasskeyDone(true);
-    } catch (err) {
-      setStatusMessage({
-        text: err instanceof Error ? err.message : 'Passkey error',
-        isError: true,
-      });
     }
   }
 
@@ -522,7 +503,7 @@ export function SettingsPage({
         </div>
       </div>
 
-      {/* Suunto Cloud Sync & Android Biometric Passkey */}
+      {/* Suunto Cloud Sync */}
       {!isOffline && (
         <div className="panel-surface p-4 sm:p-5 space-y-4">
           <h2 className="text-sm font-semibold text-slate-900">{t('syncSectionTitle')}</h2>
@@ -544,23 +525,6 @@ export function SettingsPage({
             >
               <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin' : ''}`} />
               {syncing ? t('syncing') : t('syncNow')}
-            </button>
-          </div>
-
-          <div className="pt-3 border-t border-slate-200">
-            <button
-              type="button"
-              onClick={() => void handleRegisterFingerprint()}
-              className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 active:bg-slate-100 text-slate-800 text-sm font-medium px-4 py-2.5 transition-colors cursor-pointer"
-            >
-              {passkeyDone ? (
-                <Check className="w-4 h-4 text-emerald-600" />
-              ) : (
-                <Fingerprint className="w-4 h-4 text-sky-600" />
-              )}
-              <span>
-                {passkeyDone ? t('fingerprintRegistered') : t('registerFingerprint')}
-              </span>
             </button>
           </div>
         </div>

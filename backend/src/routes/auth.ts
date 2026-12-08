@@ -3,6 +3,7 @@ import {
   type AuthEnv,
   OAUTH_STATE_COOKIE_NAME,
   SESSION_COOKIE_NAME,
+  SESSION_TTL_SECONDS,
   WEBAUTHN_CHALLENGE_COOKIE_NAME,
   base64UrlDecode,
   base64UrlEncode,
@@ -99,20 +100,40 @@ export async function handleAuthRoutes(
   const secure = isSecureRequest(request, env);
   const rpId = new URL(origin).hostname;
 
-  // 1. GET /api/auth/me
+  // 1. GET /api/auth/me (sliding 30-day session renewal)
   if (request.method === 'GET' && path === '/api/auth/me') {
     const session = await getAuthenticatedSession(request, env, authRepo);
     if (!session) {
       return Response.json({ authenticated: false }, { status: 401 });
     }
     const creds = await authRepo.listCredentials(session.userId);
-    return Response.json({
-      authenticated: true,
-      userId: session.userId,
-      email: session.email,
-      role: session.role,
-      hasPasskey: creds.length > 0,
-    });
+    const refreshedJwt = await signJwt(
+      {
+        sub: session.sub,
+        userId: session.userId,
+        email: session.email,
+        role: session.role,
+        purpose: 'session',
+      },
+      env.APP_JWT_SECRET,
+      SESSION_TTL_SECONDS,
+    );
+    return new Response(
+      JSON.stringify({
+        authenticated: true,
+        userId: session.userId,
+        email: session.email,
+        role: session.role,
+        hasPasskey: creds.length > 0,
+      }),
+      {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/json',
+          'Set-Cookie': buildCookie(SESSION_COOKIE_NAME, refreshedJwt, SESSION_TTL_SECONDS, secure),
+        },
+      },
+    );
   }
 
   // 2. POST /api/auth/logout
@@ -224,7 +245,7 @@ export async function handleAuthRoutes(
     );
 
     const headers = new Headers({ Location: `${origin}/` });
-    headers.append('Set-Cookie', buildCookie(SESSION_COOKIE_NAME, sessionJwt, 60 * 60 * 24 * 7, secure));
+    headers.append('Set-Cookie', buildCookie(SESSION_COOKIE_NAME, sessionJwt, SESSION_TTL_SECONDS, secure));
     headers.append('Set-Cookie', buildCookie(OAUTH_STATE_COOKIE_NAME, '', 0, secure));
     return new Response(null, { status: 302, headers });
   }
@@ -271,7 +292,7 @@ export async function handleAuthRoutes(
         status: 200,
         headers: {
           'Content-Type': 'application/json',
-          'Set-Cookie': buildCookie(SESSION_COOKIE_NAME, sessionJwt, 60 * 60 * 24 * 7, secure),
+          'Set-Cookie': buildCookie(SESSION_COOKIE_NAME, sessionJwt, SESSION_TTL_SECONDS, secure),
         },
       },
     );
@@ -530,7 +551,7 @@ export async function handleAuthRoutes(
       env.APP_JWT_SECRET,
     );
     const headers = new Headers({ 'Content-Type': 'application/json' });
-    headers.append('Set-Cookie', buildCookie(SESSION_COOKIE_NAME, sessionJwt, 60 * 60 * 24 * 7, secure));
+    headers.append('Set-Cookie', buildCookie(SESSION_COOKIE_NAME, sessionJwt, SESSION_TTL_SECONDS, secure));
     headers.append('Set-Cookie', buildCookie(WEBAUTHN_CHALLENGE_COOKIE_NAME, '', 0, secure));
 
     return new Response(
