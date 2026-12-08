@@ -686,9 +686,15 @@ export const apiClient = {
     await apiJson(`/api/sightings/${encodeURIComponent(sightingId)}`, { method: 'DELETE' });
   },
 
-  async fetchSpecies(): Promise<SpeciesSummary[]> {
-    const res = await apiJson<{ species: SpeciesSummary[] }>('/api/species');
-    return res.species;
+  async fetchSpecies(): Promise<{ data: SpeciesSummary[]; offline: boolean }> {
+    try {
+      const res = await apiJson<{ species: SpeciesSummary[] }>('/api/species');
+      await offlineCache.setSpecies(res.species);
+      return { data: res.species, offline: false };
+    } catch {
+      const cached = await offlineCache.getSpecies();
+      return { data: cached ?? [], offline: true };
+    }
   },
 
   async fetchSpeciesDetail(speciesId: string): Promise<SpeciesDetail> {

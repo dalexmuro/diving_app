@@ -26,6 +26,9 @@ const NewDiveChoicePage = lazy(() =>
   import('./pages/NewDiveChoicePage').then((m) => ({ default: m.NewDiveChoicePage })),
 );
 const SitesPage = lazy(() => import('./pages/SitesPage').then((m) => ({ default: m.SitesPage })));
+const SpeciesPage = lazy(() =>
+  import('./pages/SpeciesPage').then((m) => ({ default: m.SpeciesPage })),
+);
 const ProfilePage = lazy(() =>
   import('./pages/ProfilePage').then((m) => ({ default: m.ProfilePage })),
 );
@@ -63,6 +66,7 @@ const VALID_VIEWS: readonly AppView[] = [
   'new-dive-choice',
   'dive-detail',
   'sites',
+  'species',
   'profile',
   'gear-certs',
   'calculators',
@@ -516,6 +520,9 @@ export function App() {
           )}
           {activeView === 'sites' && (
             <SitesPage isOffline={isOffline} dives={dives} onSelectDive={openDiveDetail} />
+          )}
+          {activeView === 'species' && (
+            <SpeciesPage isOffline={isOffline} onSelectDive={openDiveDetail} />
           )}
           {activeView === 'profile' && <ProfilePage isOffline={isOffline} />}
           {activeView === 'gear-certs' && <GearCertsPage isOffline={isOffline} />}

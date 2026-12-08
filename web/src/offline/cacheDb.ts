@@ -8,6 +8,7 @@ import {
   type DiveSummary,
   type GearItem,
   type GlobalStats,
+  type SpeciesSummary,
   type UserSettings,
 } from '../types/domain';
 
@@ -94,6 +95,9 @@ export const offlineCache = {
 
   getCertifications: () => kvGet<Certification[]>('certifications'),
   setCertifications: (certs: Certification[]) => kvSet('certifications', certs),
+
+  getSpecies: () => kvGet<SpeciesSummary[]>('species'),
+  setSpecies: (species: SpeciesSummary[]) => kvSet('species', species),
 
   getSettings: () => kvGet<UserSettings>('settings'),
   setSettings: (settings: UserSettings) => kvSet('settings', settings),

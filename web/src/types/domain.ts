@@ -17,6 +17,7 @@ export type AppView =
   | 'new-dive-choice'
   | 'dive-detail'
   | 'sites'
+  | 'species'
   | 'profile'
   | 'gear-certs'
   | 'calculators'
