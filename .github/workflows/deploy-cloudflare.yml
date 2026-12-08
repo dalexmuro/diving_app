@@ -24,7 +24,7 @@ jobs:
           ./gitleaks git --verbose --redact --config=.gitleaks.toml .
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.13"
 
