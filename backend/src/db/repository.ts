@@ -13,6 +13,48 @@ export type SeaState = 'calm' | 'slight' | 'moderate' | 'rough';
 export type WeatherCondition = 'sunny' | 'cloudy' | 'rainy' | 'windy';
 export type CurrentStrength = 'none' | 'weak' | 'moderate' | 'strong';
 export type DiveMood = 'relaxed' | 'focused' | 'tired' | 'stressed';
+export type PhotoAiStatus = 'pending' | 'done' | 'failed';
+export type SpeciesCategory =
+  | 'fish'
+  | 'mollusk'
+  | 'crustacean'
+  | 'cnidarian'
+  | 'echinoderm'
+  | 'reptile'
+  | 'mammal'
+  | 'flora'
+  | 'other';
+export type SightingConfidence = 'high' | 'medium' | 'low';
+
+export interface DiveSightingRecord {
+  id: string;
+  dive_id: string;
+  photo_id: string | null;
+  species_id: string;
+  scientific_name: string;
+  common_name_fr: string | null;
+  common_name_es: string | null;
+  category: SpeciesCategory;
+  confidence: SightingConfidence | null;
+  confirmed_by_user: number;
+  notes: string | null;
+  created_at: string;
+}
+
+export interface DivePhotoRecord {
+  id: string;
+  user_id: string;
+  dive_id: string;
+  r2_key: string;
+  thumb_r2_key: string | null;
+  mime_type: string;
+  size_bytes: number;
+  caption: string | null;
+  ai_status: PhotoAiStatus;
+  ai_error: string | null;
+  created_at: string;
+  sightings?: DiveSightingRecord[];
+}
 
 export interface DecoStop {
   depth_m: number;
@@ -799,6 +841,122 @@ export function createD1Repository(db: D1Database, userId: string = DEFAULT_OWNE
         .bind(id, userId)
         .run();
       return (res.meta?.changes ?? 0) > 0;
+    },
+
+    // --- Dive Photos (per-user R2 metadata) ---
+    async listDivePhotos(diveId: string): Promise<DivePhotoRecord[]> {
+      const { results: photos } = await db
+        .prepare(
+          `SELECT id, user_id, dive_id, r2_key, thumb_r2_key, mime_type, size_bytes,
+                  caption, ai_status, ai_error, created_at
+           FROM dive_photos
+           WHERE user_id = ? AND dive_id = ?
+           ORDER BY created_at ASC`,
+        )
+        .bind(userId, diveId)
+        .all<DivePhotoRecord>();
+
+      const photoList = photos ?? [];
+      if (photoList.length === 0) return [];
+
+      const { results: sightings } = await db
+        .prepare(
+          `SELECT s.id, s.dive_id, s.photo_id, s.species_id,
+                  c.scientific_name, c.common_name_fr, c.common_name_es, c.category,
+                  s.confidence, s.confirmed_by_user, s.notes, s.created_at
+           FROM dive_species_sightings s
+           INNER JOIN species_catalog c ON c.id = s.species_id
+           WHERE s.user_id = ? AND s.dive_id = ? AND s.photo_id IS NOT NULL
+           ORDER BY s.created_at ASC`,
+        )
+        .bind(userId, diveId)
+        .all<DiveSightingRecord>();
+
+      const byPhoto = new Map<string, DiveSightingRecord[]>();
+      for (const s of sightings ?? []) {
+        if (!s.photo_id) continue;
+        const arr = byPhoto.get(s.photo_id) ?? [];
+        arr.push(s);
+        byPhoto.set(s.photo_id, arr);
+      }
+
+      return photoList.map((p) => ({
+        ...p,
+        sightings: byPhoto.get(p.id) ?? [],
+      }));
+    },
+
+    async getPhotoById(photoId: string): Promise<DivePhotoRecord | null> {
+      const row = await db
+        .prepare(
+          `SELECT id, user_id, dive_id, r2_key, thumb_r2_key, mime_type, size_bytes,
+                  caption, ai_status, ai_error, created_at
+           FROM dive_photos
+           WHERE id = ? AND user_id = ?`,
+        )
+        .bind(photoId, userId)
+        .first<DivePhotoRecord>();
+      return row ?? null;
+    },
+
+    async createDivePhoto(input: {
+      id: string;
+      dive_id: string;
+      r2_key: string;
+      thumb_r2_key?: string | null;
+      mime_type: string;
+      size_bytes: number;
+      caption?: string | null;
+      ai_status?: PhotoAiStatus;
+    }): Promise<DivePhotoRecord | null> {
+      const ownedDive = await db
+        .prepare('SELECT id FROM dives WHERE id = ? AND user_id = ? LIMIT 1')
+        .bind(input.dive_id, userId)
+        .first<{ id: string }>();
+      if (!ownedDive) return null;
+
+      await db
+        .prepare(
+          `INSERT INTO dive_photos (
+             id, user_id, dive_id, r2_key, thumb_r2_key, mime_type, size_bytes, caption, ai_status
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          input.id,
+          userId,
+          input.dive_id,
+          input.r2_key,
+          input.thumb_r2_key ?? null,
+          input.mime_type,
+          input.size_bytes,
+          input.caption?.trim() || null,
+          input.ai_status ?? 'pending',
+        )
+        .run();
+
+      const created = await this.getPhotoById(input.id);
+      return created ? { ...created, sightings: [] } : null;
+    },
+
+    async updatePhotoAiStatus(
+      photoId: string,
+      aiStatus: PhotoAiStatus,
+      aiError: string | null = null,
+    ): Promise<void> {
+      await db
+        .prepare('UPDATE dive_photos SET ai_status = ?, ai_error = ? WHERE id = ? AND user_id = ?')
+        .bind(aiStatus, aiError, photoId, userId)
+        .run();
+    },
+
+    async deleteDivePhoto(photoId: string): Promise<DivePhotoRecord | null> {
+      const existing = await this.getPhotoById(photoId);
+      if (!existing) return null;
+      await db
+        .prepare('DELETE FROM dive_photos WHERE id = ? AND user_id = ?')
+        .bind(photoId, userId)
+        .run();
+      return existing;
     },
 
     // --- Sites ---

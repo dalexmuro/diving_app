@@ -370,8 +370,120 @@ export async function handleApiRoutes(params: {
       return Response.json({ dive });
     }
     if (method === 'DELETE') {
+      const divePhotos = await repo.listDivePhotos(id);
       const deleted = await repo.deleteDive(id);
       if (!deleted) return Response.json({ error: 'Dive not found' }, { status: 404 });
+      if (bucket.delete && divePhotos.length > 0) {
+        for (const p of divePhotos) {
+          await bucket.delete(p.r2_key).catch(() => undefined);
+          if (p.thumb_r2_key) await bucket.delete(p.thumb_r2_key).catch(() => undefined);
+        }
+      }
+      return Response.json({ ok: true });
+    }
+  }
+
+  // --- Dive Photos (Per-User R2 Storage) ---
+  const divePhotosMatch = path.match(/^\/api\/dives\/([^/]+)\/photos$/);
+  if (divePhotosMatch) {
+    const diveId = decodeURIComponent(divePhotosMatch[1]);
+    const dive = await repo.getDiveById(diveId);
+    if (!dive) return Response.json({ error: 'Dive not found' }, { status: 404 });
+
+    if (method === 'GET') {
+      const photos = await repo.listDivePhotos(diveId);
+      return Response.json({ photos });
+    }
+
+    if (method === 'POST') {
+      const contentType = request.headers.get('Content-Type') || '';
+      if (!contentType.includes('multipart/form-data')) {
+        return Response.json({ error: 'Expected multipart/form-data' }, { status: 400 });
+      }
+      const form = await request.formData();
+      const file = form.get('file');
+      const thumb = form.get('thumb');
+      const captionRaw = form.get('caption');
+      const caption = typeof captionRaw === 'string' && captionRaw.trim() ? captionRaw.trim() : null;
+
+      if (!(file instanceof File)) {
+        return Response.json({ error: 'Missing photo file' }, { status: 400 });
+      }
+      const mimeType = file.type || 'image/webp';
+      if (!mimeType.startsWith('image/')) {
+        return Response.json({ error: 'Only image files are allowed' }, { status: 400 });
+      }
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (bytes.byteLength === 0) {
+        return Response.json({ error: 'Empty photo payload' }, { status: 400 });
+      }
+      if (bytes.byteLength > 10 * 1024 * 1024) {
+        return Response.json({ error: 'Photo exceeds 10 MB technical limit' }, { status: 400 });
+      }
+
+      const ext =
+        mimeType === 'image/png' ? 'png' : mimeType === 'image/jpeg' ? 'jpg' : 'webp';
+      const photoId = crypto.randomUUID();
+      const r2Key = `${r2Prefix}/photos/${diveId}/${photoId}.${ext}`;
+      await bucket.put(r2Key, bytes, { httpMetadata: { contentType: mimeType } });
+
+      let thumbR2Key: string | null = null;
+      if (thumb instanceof File && thumb.size > 0 && thumb.size <= 2 * 1024 * 1024) {
+        const thumbMime = thumb.type && thumb.type.startsWith('image/') ? thumb.type : 'image/webp';
+        const thumbExt =
+          thumbMime === 'image/png' ? 'png' : thumbMime === 'image/jpeg' ? 'jpg' : 'webp';
+        const thumbBytes = new Uint8Array(await thumb.arrayBuffer());
+        thumbR2Key = `${r2Prefix}/photos/${diveId}/${photoId}.thumb.${thumbExt}`;
+        await bucket.put(thumbR2Key, thumbBytes, { httpMetadata: { contentType: thumbMime } });
+      }
+
+      const photo = await repo.createDivePhoto({
+        id: photoId,
+        dive_id: diveId,
+        r2_key: r2Key,
+        thumb_r2_key: thumbR2Key,
+        mime_type: mimeType,
+        size_bytes: bytes.byteLength,
+        caption,
+      });
+      if (!photo) {
+        return Response.json({ error: 'Failed to store photo metadata' }, { status: 500 });
+      }
+      return Response.json({ photo }, { status: 201 });
+    }
+  }
+
+  const photoIdMatch = path.match(/^\/api\/photos\/([^/]+)$/);
+  if (photoIdMatch) {
+    const photoId = decodeURIComponent(photoIdMatch[1]);
+    if (method === 'GET') {
+      const photo = await repo.getPhotoById(photoId);
+      if (!photo || !bucket.get) {
+        return Response.json({ error: 'Photo not found' }, { status: 404 });
+      }
+      const wantThumb = url.searchParams.get('thumb') === '1';
+      const targetKey = wantThumb && photo.thumb_r2_key ? photo.thumb_r2_key : photo.r2_key;
+      const obj = await bucket.get(targetKey);
+      if (!obj || !obj.body) {
+        return Response.json({ error: 'Photo not found in storage' }, { status: 404 });
+      }
+      return new Response(obj.body, {
+        status: 200,
+        headers: {
+          'Content-Type': photo.mime_type || 'image/webp',
+          'Cache-Control': 'private, max-age=86400',
+        },
+      });
+    }
+    if (method === 'DELETE') {
+      const deleted = await repo.deleteDivePhoto(photoId);
+      if (!deleted) return Response.json({ error: 'Photo not found' }, { status: 404 });
+      if (bucket.delete) {
+        await bucket.delete(deleted.r2_key).catch(() => undefined);
+        if (deleted.thumb_r2_key) {
+          await bucket.delete(deleted.thumb_r2_key).catch(() => undefined);
+        }
+      }
       return Response.json({ ok: true });
     }
   }
