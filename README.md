@@ -100,7 +100,7 @@ This repository enforces automated security and engineering gates before any cod
    - Full Git history secret scan with **Gitleaks** (`fetch-depth: 0`) on every push and pull request.
    - Policy/PII verification (`check_staged_security.py --all-tracked`), `pre-commit --all-files`, backend & web unit tests, and `npm audit --omit=dev --audit-level=high`.
 3. **Dependency Management ([`dependabot.yml`](./.github/dependabot.yml)):**
-   - Weekly Dependabot checks for GitHub Actions, `backend/`, and `web/`.
+   - Monthly grouped minor/patch Dependabot updates for GitHub Actions, `backend/`, and `web/` (ignoring breaking major bumps while keeping immediate security alerts).
 4. **Automated Cloudflare CI/CD ([`deploy-cloudflare.yml`](./.github/workflows/deploy-cloudflare.yml)):**
    - Runs only after `security-check` passes on `main`; builds the PWA, runs backend & web tests, applies D1 migrations, and deploys the unified Worker + Static Assets bundle.
 
