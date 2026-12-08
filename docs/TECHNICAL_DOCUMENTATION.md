@@ -86,6 +86,7 @@ Zero-dependency XML parser supporting single-dive and multi-dive files exported 
 7. [`0007_diver_profile.sql`](../backend/migrations/0007_diver_profile.sql): `diver_profile` table storing federation license metadata, R2 PDF key, and vector QR SVG key.
 8. [`0008_ffessm_sync.sql`](../backend/migrations/0008_ffessm_sync.sql): `ffessm_info_url`, `insurance_valid_until`, `medical_cert_status`, and `last_synced_at` on `diver_profile`.
 9. [`0009_multi_user.sql`](../backend/migrations/0009_multi_user.sql): `users` table (`id`, `email`, `role`, `active`, `display_name`, `created_at`, `last_login_at`), `user_id` scoping across all tables (preserving existing owner data under `user_id = 'owner'`), per-user `UNIQUE(user_id, name)` on `dive_centers`/`buddies`/`dive_computers`, and `user_id` primary keys on `user_settings`, `diver_profile`, and `suunto_tokens`.
+10. [`0010_photos_and_species.sql`](../backend/migrations/0010_photos_and_species.sql): `dive_photos` (per-user R2 photo & thumbnail metadata + AI status), `species_catalog` (normalized by `scientific_name` with bilingual FR/ES names & taxonomic category), and `dive_species_sightings` (per-user dive/photo sightings with confidence and `confirmed_by_user` human-in-the-loop flag).
 
 ### 3.2 Dive Record Fields & Behavior
 
@@ -105,6 +106,7 @@ Dives missing pressure or tank volume are **automatically excluded** from the gl
   - `Dashboard`: KPI cards, Latest Dive highlight, and custom SVG charts (Dives per Month, Accumulated Hours, FFESSM Depth Distribution `0–12m` / `12–20m` / `20–30m` / `30–40m` / `40m+`, Seasonal Temperature + Gas Donut).
   - `Logbook` (*Carnet / Bitácora*): FFESSM-inspired airy dive cards with collapsible multi-criteria filter panel.
   - `Sites` (*Sites / Sitios*): View-only fixed OpenStreetMap/Leaflet map with DOM markers, smooth zoom, clickable popups, and independently scrollable site cards expanding inline to open dives.
+  - `Species` (*Espèces / Especies*): Searchable marine fauna & flora catalog (FR/ES/scientific/site search + category filters), species detail KPIs (sightings, dives, avg/max depth, first/last seen), site breakdown, photo gallery lightbox, and direct dive links.
 - **Secondary Sections:**
   - `Equipment` (*Équipements / Equipo* — gear, dive centers, buddies, dive computers) and `Calculators` (Nitrox MOD/EAD/Best Mix & SAC).
   - `Profile` (*Profil / Perfil* — read-only FFESSM license & synced certifications, FFESSM URL or client-side QR screenshot setup via `jsqr`, vector SVG QR display & zoom modal, and license/certification PDF upload & replacement).
@@ -112,7 +114,7 @@ Dives missing pressure or tank volume are **automatically excluded** from the gl
 
 ### 3.5 Multi-User Authentication, Biometrics & Localization
 
-- **Primary Identity Provider:** **Google Sign-In (OAuth 2.0 / OIDC)** verified by the Cloudflare Worker against `APP_USER_EMAIL` (always `owner` / `admin`), the D1 `users` table (`active = 1`), and optional `ALLOWED_EMAILS` env fallback, issuing HttpOnly HMAC-SHA256 session JWTs carrying `userId`, `email`, and `role`.
+- **Primary Identity Provider:** **Google Sign-In (OAuth 2.0 / OIDC)** verified by the Cloudflare Worker against `APP_USER_EMAIL` (always `owner` / `admin`), the D1 `users` table (`active = 1`), and optional `ALLOWED_EMAILS` env fallback, issuing HttpOnly HMAC-SHA256 **30-day sliding session** JWTs (auto-renewed on `GET /api/auth/me` while `active = 1`).
 - **Biometric Unlock:** Per-user **WebAuthn / Passkey** (`ES256`) registration and login (`webauthn_credentials.user_id`) for fast fingerprint unlock on Android Chrome; disabled users are rejected immediately.
 - **Units & Localization:** Canonical **Metric** storage (`m`, `bar`, `°C`, `L`, `kg`) with client-side **Imperial** conversion, **French (`fr`)** default for new users, pre-login language switching persisted in `localStorage`, and 100% key-parity **French (`fr`)** / **Spanish (`es`)** dictionaries verified by unit tests.
 
@@ -149,13 +151,14 @@ Configured in [`.pre-commit-config.yaml`](../.pre-commit-config.yaml) and [`.git
 | **Offline Strategy** | Cloud D1 source of truth + user-isolated IndexedDB read cache | Local-first CRDT / bidirectional offline writes | Eliminates complex multi-device conflict resolution while guaranteeing full offline consultation on dive boats and strict cache isolation between users. | Requirement to create/edit dives offline and auto-merge later. |
 | **Auth & Multi-User** | Google OAuth 2.0 + D1 `users` invite table + per-user WebAuthn | Public self-signup + password auth, or Auth0/Clerk | Zero password storage, frictionless onboarding for a private FFESSM dive group, instant admin revocation, and native Passkey unlock. | Opening public self-registration (would require email verification, rate limiting, and quota controls). |
 | **QR Screenshot Parsing** | Client-side `jsqr` (lazy-loaded) + `<canvas>` | Server-side image upload + OCR/QR library | Zero image upload/storage (strict privacy), works across iOS Safari, Android Chrome, and desktop browsers, and adds 0 bytes to initial page load. | Native `BarcodeDetector` universal cross-browser support. |
+| **Underwater Photos & Species AI** | Client-side WebP compression (`<canvas>`) + R2 + Gemini 2.5 Flash REST (`responseSchema`) | Raw multi-MB uploads or Cloudflare Workers AI | Keeps R2 storage ~300 KB/photo (~30k photos in 10 GB free tier), zero backend SDK bloat, high taxonomic accuracy using dive site/depth context, and human-in-the-loop confirmation. | High-volume commercial traffic requiring background queues (Cloudflare Queues) for async batch analysis. |
 
 ---
 
 ## 6. Testing Strategy
 
-- **Backend (`backend/tests/` — 25 tests across 8 suites):** Schema migrations (`0001`–`0009`), `.fit` binary parser, `.uddf`/`.xml`/`.sml` parser, FFESSM HTML/PDF parser, ascent-rate & SAC/Nitrox calculators, JWT/Google OAuth/WebAuthn auth, security & `Cache-Control` headers, and API + non-destructive Suunto sync + full multi-user isolation & admin user lifecycle tests.
-- **Web PWA (`web/tests/` — 11 tests across 5 suites):** Metric/Imperial conversions, FR/ES translation key parity, calculators & cumulative hours series, `O(log N)` profile geometry + multi-criteria logbook filtering, and IndexedDB offline cache.
+- **Backend (`backend/tests/` — 29 tests across 9 suites):** Schema migrations (`0001`–`0010`), `.fit` binary parser, `.uddf`/`.xml`/`.sml` parser, FFESSM HTML/PDF parser, Gemini Vision species parser & sightings/species API (with multi-user isolation), ascent-rate & SAC/Nitrox calculators, JWT/Google OAuth/WebAuthn auth, security & `Cache-Control` headers, and API + photo R2 CRUD + non-destructive Suunto sync + full multi-user isolation & admin lifecycle tests.
+- **Web PWA (`web/tests/` — 12 tests across 5 suites):** Metric/Imperial conversions, FR/ES translation key parity, calculators & cumulative hours series, `O(log N)` profile geometry + multi-criteria logbook filtering + species catalog search/filtering, and IndexedDB offline cache.
 
 ---
 
@@ -168,7 +171,8 @@ Configured in [`.pre-commit-config.yaml`](../.pre-commit-config.yaml) and [`.git
 - **Stage 8 (`STEP-13`):** Android PWA production readiness — `Cache-Control: no-store, private` on `/api/*`, `registerType: 'prompt'` + `PwaUpdateBanner`, raster/maskable icons, edge-to-edge safe areas, 3-tier adaptive navigation, History API back-gesture sync, `React.lazy` code splitting, `O(log N)` pointer scrubbing, and self-hosted IBM Plex fonts.
 - **Stage 9 (`STEP-14`):** FFESSM logbook migrations (`0003`–`0004`), airy logbook cards with multi-criteria filter drawer, merged **Dashboard** with custom SVG charts, view-only fixed **Sites** map, read-only-first **Dive Detail**, auto-numbered dives, unified site workflow, and rebranding to **Journal de plongée / Diario de buceo**.
 - **Stage 10 (Profile, FFESSM Sync & Chart Polish):** Migrations `0005`–`0008` (comfort & mood fields, certification PDFs, diver profile, FFESSM `InfoLicencie` read-only sync with automatic `uqr` SVG QR generation and PDF attestation parsing), ascent-ordered deco stop cards with 1-click presets, FFESSM depth buckets (`0–12m`, `12–20m`, `20–30m`, `30–40m`, `40m+`), interactive zoom/pan + 2D closest-segment scrubbing on `DiveProfileChart`, and dedicated `403 Unauthorized` screen.
-- **Stage 11 (Multi-Brand Importer & Multi-User Platform):** Zero-dependency `.uddf`/`.xml`/`.sml` parser + 9-brand batch importer in Settings with brand-specific export instructions; migration `0009_multi_user.sql` with `users` table, strict per-user D1/R2/WebAuthn/IndexedDB isolation, Admin User Management UI, client-side QR screenshot license linking (`jsqr`), license & certification PDF replacement, pre-login language switching, and French (`fr`) default for new users.
+- **Stage 11 (Multi-Brand Importer & Multi-User Platform):** Zero-dependency `.uddf`/`.xml`/`.sml` parser + 9-brand batch importer in Settings with brand-specific export instructions; migration `0009_multi_user.sql` with `users` table, strict per-user D1/R2/WebAuthn/IndexedDB isolation, Admin User Management UI, client-side QR screenshot license linking (`jsqr`), license & certification PDF replacement, pre-login language switching, French (`fr`) default for new users, and 30-day sliding sessions.
+- **Stage 12 (Underwater Photos & AI Marine Species Identification):** Migration `0010_photos_and_species.sql` (`dive_photos`, `species_catalog`, `dive_species_sightings`), per-user R2 photo & thumbnail endpoints, browser-side WebP compression (`imageCompress.ts`), Gemini 2.5 Flash Vision service (`speciesVision.ts`) with dive site/depth context and structured JSON output, `DivePhotosSection` gallery/lightbox + human-in-the-loop species review in `DiveDetailPage`, and searchable **Species / Espèces** catalog page (`SpeciesPage.tsx`) with sighting KPIs, site breakdowns, and direct dive links.
 
 ---
 
@@ -187,6 +191,6 @@ This application was built end-to-end with **Generative AI (agentic engineering)
 | Category | Status | Evidence |
 | :--- | :---: | :--- |
 | **Functionality** | Passed | Multi-user accounts + Admin User Management, strict D1/R2/WebAuthn/IndexedDB isolation, `.fit` + `.uddf`/`.xml`/`.sml` 9-brand batch importer with export instructions, Suunto Cloud API sync, Google Sign-In + Passkeys, unified Dashboard with SVG charts, FFESSM Logbook + multi-filter drawer, read-first Dive Detail with zoomable/pannable DM5 profile chart & unified Site selector, view-only Sites map, FFESSM read-only Profile with URL/local-QR setup & PDF upload/replace, Equipment catalogs, Nitrox/SAC calculators, FR (default) / ES, Metric / Imperial. |
-| **Quality & Testing** | Passed | `25/25` Backend tests + `11/11` Web tests passing; `eslint` and `tsc --noEmit` passing with `0` errors across both packages; PWA production build verified (`dist/sw.js` + `manifest.webmanifest`). |
-| **Security & SCA** | Passed | `pre-commit` hooks, `check_staged_security.py --all-tracked` (`109` files passed), Gitleaks scan (`0` leaks), `npm audit --omit=dev --audit-level=high`. |
+| **Quality & Testing** | Passed | `29/29` Backend tests + `12/12` Web tests passing; `eslint` and `tsc --noEmit` passing with `0` errors across both packages; PWA production build verified (`dist/sw.js` + `manifest.webmanifest`). |
+| **Security & SCA** | Passed | `pre-commit` hooks, `check_staged_security.py --all-tracked` (`114` files passed), Gitleaks scan (`0` leaks), `npm audit --omit=dev --audit-level=high`. |
 | **Public-Repo Hygiene** | Passed | Zero local `file:///` paths, zero personal domains/emails/account IDs in tracked docs, `.env.example` sanitized, `local-data/` and `notas/` strictly gitignored. |

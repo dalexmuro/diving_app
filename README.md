@@ -29,6 +29,10 @@
   - Dedicated **Profile** (*Profil / Perfil*) tab synced read-only from the official FFESSM `InfoLicencie` page (license metadata, validity, club, insurance, medical certificate / CACI status, and official certifications).
   - Link a license by pasting the FFESSM URL **or** uploading a **QR code screenshot decoded 100% locally in the browser** (`jsqr` + `<canvas>`, image never uploaded or saved); regenerates a crisp vector SVG QR code in R2 for dive-center check-ins.
   - Upload or replace official PDFs for the license and each synced certification (with automatic FFESSM attestation PDF parsing).
+- **Underwater Photo Gallery & AI Marine Species Identification**
+  - Upload multiple photos per dive with automatic **browser-side WebP compression & thumbnail generation** (`<canvas>`), stored privately per user in Cloudflare R2 (`users/<userId>/photos/<diveId>/...`).
+  - Automatic marine fauna & flora detection via **Gemini 2.5 Flash** (structured JSON output enriched with dive site/country/GPS and depth context), normalized by scientific name with bilingual **FR / ES** common names and human-in-the-loop **confirm / edit / delete / manual add** controls.
+  - Dedicated **Species** (*Espèces / Especies*) catalog with accent-insensitive search (FR, ES, scientific name, or site), category filters, sighting KPIs (total sightings, dive count, avg/max depth, first/last seen), site breakdown, photo gallery lightbox, and direct navigation to every dive.
 - **Interactive Dive Sites Map, Equipment & Offline Calculators**
   - Fixed OpenStreetMap/Leaflet map with crisp DOM markers, smooth progressive zoom, clickable popups, and expandable per-site dive lists (online & offline).
   - Dedicated **Equipment** (*Équipements / Equipo*) catalog manager (gear, centers, buddies, computers) and offline **Nitrox (MOD / EAD / Best Mix)** and **SAC / RMV** calculators.
@@ -42,9 +46,9 @@
 | Layer | Technology |
 | :--- | :--- |
 | **Frontend (Web PWA)** | React 19, TypeScript, Vite 6, Tailwind CSS v4, `vite-plugin-pwa` (Workbox), Leaflet, `jsqr` (lazy-loaded), Lucide Icons, self-hosted IBM Plex Sans/Mono |
-| **Backend (Edge API)** | Cloudflare Workers (TypeScript), zero-dependency `.fit` binary & `.uddf`/`.xml`/`.sml` parsers, Web Crypto HMAC-SHA256 JWT + WebAuthn ES256, `uqr` (SVG QR generation) |
-| **Storage** | Cloudflare D1 (SQLite with 9 versioned migrations), Cloudflare R2 (per-user telemetry, PDFs & SVG QR archive), IndexedDB (per-user offline read replica) |
-| **Testing & Quality** | Vitest (`25` backend + `11` web tests), ESLint, TypeScript strict (`tsc --noEmit`), `pre-commit`, Ruff, Gitleaks, Dependabot, `npm audit` |
+| **Backend (Edge API)** | Cloudflare Workers (TypeScript), zero-dependency `.fit` binary & `.uddf`/`.xml`/`.sml` parsers, Gemini 2.5 Flash Vision REST client, Web Crypto HMAC-SHA256 30-day sliding JWT, `uqr` (SVG QR generation) |
+| **Storage** | Cloudflare D1 (SQLite with 10 versioned migrations), Cloudflare R2 (per-user telemetry, photos, PDFs & SVG QR archive), IndexedDB (per-user offline read replica) |
+| **Testing & Quality** | Vitest (`29` backend + `12` web tests), ESLint, TypeScript strict (`tsc --noEmit`), `pre-commit`, Ruff, Gitleaks, Dependabot, `npm audit` |
 | **CI/CD** | GitHub Actions (`security-gates.yml` + `deploy-cloudflare.yml` via Wrangler v4) |
 
 ---
@@ -54,26 +58,26 @@
 ```text
 diving_app/
 ├── backend/                    # Cloudflare Workers API + D1 + R2 + Static Assets
-│   ├── migrations/             # Authorized D1 SQL migrations (0001..0009)
+│   ├── migrations/             # Authorized D1 SQL migrations (0001..0010)
 │   ├── src/
-│   │   ├── db/                 # Per-user D1 repositories (dives, catalogs, users, WebAuthn)
+│   │   ├── db/                 # Per-user D1 repositories (dives, photos, species, catalogs, users)
 │   │   ├── fit/                # Zero-dependency .fit binary & .uddf/.xml/.sml parsers
-│   │   ├── middleware/         # Multi-user JWT session & security header middleware
-│   │   ├── routes/             # REST API, admin user mgmt, Google OAuth, Passkeys & Suunto OAuth
-│   │   └── services/           # Ascent-rate/SAC metrics, FFESSM sync & Suunto sync
-│   └── tests/                  # Backend unit & integration tests (Vitest, 25 tests)
+│   │   ├── middleware/         # Multi-user 30-day sliding JWT session & security header middleware
+│   │   ├── routes/             # REST API, photos/species, admin user mgmt, Google OAuth & Suunto OAuth
+│   │   └── services/           # Ascent-rate/SAC metrics, Gemini Vision species AI, FFESSM & Suunto sync
+│   └── tests/                  # Backend unit & integration tests (Vitest, 29 tests)
 ├── web/                        # React 19 + TypeScript + Vite Web PWA
 │   ├── public/                 # PWA icons (SVG, PNG 192/512, maskable)
 │   ├── src/
 │   │   ├── charts/             # Zoomable DM5-style profile chart & 2D projection geometry
-│   │   ├── components/         # AppShell, AuthGate, DashboardCharts, SmartSelect, PwaUpdateBanner
+│   │   ├── components/         # AppShell, AuthGate, DashboardCharts, DivePhotosSection, SmartSelect, PwaUpdateBanner
 │   │   ├── i18n/               # Complete French (FR) & Spanish (ES) dictionaries
 │   │   ├── offline/            # User-isolated IndexedDB offline cache layer
-│   │   ├── pages/              # Dashboard, Logbook, DiveDetail, NewDiveChoice, Sites, Profile, GearCerts, Calculators, Settings
+│   │   ├── pages/              # Dashboard, Logbook, DiveDetail, NewDiveChoice, Sites, Species, Profile, GearCerts, Calculators, Settings
 │   │   ├── services/           # Network-first API client, filters, calculators, unit converters
 │   │   ├── types/              # Shared TypeScript domain models
-│   │   └── utils/              # Client-side QR code screenshot decoder (jsqr)
-│   └── tests/                  # Web unit tests (Vitest, 11 tests)
+│   │   └── utils/              # Client-side QR decoder (jsqr) & WebP image compressor
+│   └── tests/                  # Web unit tests (Vitest, 12 tests)
 ├── docs/                       # Living technical & architectural documentation
 ├── scripts/security/           # Staging-area & tracked-files security/PII gate
 ├── .github/workflows/          # Security Gates & Cloudflare CI/CD pipelines
@@ -142,7 +146,7 @@ npx wrangler dev --port 8787
    - D1 database (`diving-db`) and R2 bucket (`diving-fit-archive`), updating `database_id` in [`backend/wrangler.toml`](./backend/wrangler.toml).
 2. **Configure Worker Secrets** (via `npx wrangler secret put <NAME>` inside `backend/`):
    - Required: `APP_USER_EMAIL` (admin owner), `APP_JWT_SECRET`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `APP_ORIGIN`.
-   - Optional: `ALLOWED_EMAILS` (comma-separated fallback allowlist alongside the D1 `users` table), and Suunto Cloud API secrets (`SUUNTO_CLIENT_ID`, `SUUNTO_CLIENT_SECRET`, `SUUNTO_SUBSCRIPTION_KEY`, `SUUNTO_WEBHOOK_SECRET`).
+   - Optional: `GEMINI_API_KEY` (AI marine species identification via Gemini 2.5 Flash), `ALLOWED_EMAILS` (comma-separated fallback allowlist alongside the D1 `users` table), and Suunto Cloud API secrets (`SUUNTO_CLIENT_ID`, `SUUNTO_CLIENT_SECRET`, `SUUNTO_SUBSCRIPTION_KEY`, `SUUNTO_WEBHOOK_SECRET`).
 3. **Enable Automated CI/CD in GitHub (`Settings → Secrets and variables → Actions`):**
    - **Secrets:** `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`
    - **Variable:** `CLOUDFLARE_DEPLOY_ENABLED` = `true`
@@ -156,8 +160,8 @@ npx wrangler dev --port 8787
 
 This application was built end-to-end using **Generative AI (agentic coding)** under strict human-in-the-loop governance and automated quality controls (documented in [`coding_agent_development_workflow.md`](./coding_agent_development_workflow.md)):
 
-- **Spec-Driven & Iterative Delivery:** Architecture, database migrations (`0001`–`0009`), binary `.fit` and `.uddf`/`.sml` parsers, multi-user isolation, and UX refinements were specified and verified stage-by-stage in [`docs/TECHNICAL_DOCUMENTATION.md`](./docs/TECHNICAL_DOCUMENTATION.md).
-- **Automated Guardrails over Trust:** Every AI-authored change is verified by deterministic local & CI gates — strict TypeScript (`tsc --noEmit`), ESLint, Ruff, Vitest (`36` automated tests), `npm audit`, Gitleaks (staging + full Git history), and a custom PII/security staging gate — with manual human commits (`git commit`/`git push`) controlling every release.
+- **Spec-Driven & Iterative Delivery:** Architecture, database migrations (`0001`–`0010`), binary `.fit` and `.uddf`/`.sml` parsers, multi-user isolation, AI species identification, and UX refinements were specified and verified stage-by-stage in [`docs/TECHNICAL_DOCUMENTATION.md`](./docs/TECHNICAL_DOCUMENTATION.md).
+- **Automated Guardrails over Trust:** Every AI-authored change is verified by deterministic local & CI gates — strict TypeScript (`tsc --noEmit`), ESLint, Ruff, Vitest (`41` automated tests), `npm audit`, Gitleaks (staging + full Git history), and a custom PII/security staging gate — with manual human commits (`git commit`/`git push`) controlling every release.
 - **Zero-Bloat Engineering:** Core domain pieces (binary `.fit` parser, `.uddf`/`.xml`/`.sml` parser, Web Crypto JWT/WebAuthn auth, zoomable DM5 dive profile chart with 2D projection, and Dashboard SVG analytics) were crafted without heavy third-party libraries to keep the PWA fast and maintainable.
 
 ---
