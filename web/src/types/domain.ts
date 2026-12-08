@@ -238,3 +238,92 @@ export interface AppUser {
   last_login_at: string | null;
   dive_count?: number;
 }
+
+export type PhotoAiStatus = 'pending' | 'done' | 'failed';
+export type SpeciesCategory =
+  | 'fish'
+  | 'mollusk'
+  | 'crustacean'
+  | 'cnidarian'
+  | 'echinoderm'
+  | 'reptile'
+  | 'mammal'
+  | 'flora'
+  | 'other';
+export type SightingConfidence = 'high' | 'medium' | 'low';
+
+export interface DiveSighting {
+  id: string;
+  dive_id: string;
+  photo_id: string | null;
+  species_id: string;
+  scientific_name: string;
+  common_name_fr: string | null;
+  common_name_es: string | null;
+  category: SpeciesCategory;
+  confidence: SightingConfidence | null;
+  confirmed_by_user: number;
+  notes: string | null;
+  created_at: string;
+}
+
+export interface DivePhoto {
+  id: string;
+  user_id: string;
+  dive_id: string;
+  r2_key: string;
+  thumb_r2_key: string | null;
+  mime_type: string;
+  size_bytes: number;
+  caption: string | null;
+  ai_status: PhotoAiStatus;
+  ai_error: string | null;
+  created_at: string;
+  sightings?: DiveSighting[];
+}
+
+export interface SpeciesSummary {
+  id: string;
+  scientific_name: string;
+  common_name_fr: string | null;
+  common_name_es: string | null;
+  category: SpeciesCategory;
+  sighting_count: number;
+  dive_count: number;
+  confirmed_count: number;
+  first_seen_at: string | null;
+  last_seen_at: string | null;
+  avg_depth_m: number | null;
+  max_depth_m: number | null;
+  sample_photo_id: string | null;
+  sites: string[];
+}
+
+export interface SpeciesDetail extends SpeciesSummary {
+  site_stats: Array<{
+    site_id: string | null;
+    name: string;
+    country: string | null;
+    latitude: number | null;
+    longitude: number | null;
+    dive_count: number;
+  }>;
+  dives: Array<{
+    dive_id: string;
+    log_number: number | null;
+    started_at: string;
+    site_name: string | null;
+    max_depth_m: number;
+    duration_s: number;
+    photo_ids: string[];
+  }>;
+  photos: Array<{
+    photo_id: string;
+    dive_id: string;
+    started_at: string;
+    site_name: string | null;
+    caption: string | null;
+    confidence: SightingConfidence | null;
+    confirmed_by_user: number;
+  }>;
+}

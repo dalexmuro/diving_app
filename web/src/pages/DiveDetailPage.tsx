@@ -17,6 +17,7 @@ import {
 import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { DiveProfileChart } from '../charts/DiveProfileChart';
 import { SmartMultiSelect } from '../components/SmartMultiSelect';
+import { DivePhotosSection } from '../components/DivePhotosSection';
 import { SmartSelect } from '../components/SmartSelect';
 import { usePreferences } from '../i18n/I18nContext';
 import { type GeocodingResult, apiClient } from '../services/api';
@@ -2135,6 +2136,9 @@ export function DiveDetailPage({
         </div>
         </form>
       )}
+
+      {/* Underwater Photos & AI Marine Species Review (saved dives only) */}
+      {diveId && !isNewDraft && <DivePhotosSection diveId={diveId} isOffline={isOffline} />}
 
       {/* Delete Confirmation — Bottom Sheet on mobile, Dialog on sm+ */}
       {confirmDeleteOpen && (

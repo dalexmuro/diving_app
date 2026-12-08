@@ -6,12 +6,17 @@ import {
   type DiveCenter,
   type DiveComputer,
   type DiveDetail,
+  type DivePhoto,
+  type DiveSighting,
   type DiveSite,
   type DiveSummary,
   type DiverProfile,
   type DraftFitInit,
   type GearItem,
   type GlobalStats,
+  type SpeciesCategory,
+  type SpeciesDetail,
+  type SpeciesSummary,
   type UserRole,
   type UserSettings,
 } from '../types/domain';
@@ -593,5 +598,103 @@ export const apiClient = {
 
   async deleteUser(id: string): Promise<void> {
     await apiJson(`/api/admin/users/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
+
+  // --- Dive Photos & Marine Species ---
+  async fetchDivePhotos(diveId: string): Promise<DivePhoto[]> {
+    const res = await apiJson<{ photos: DivePhoto[] }>(
+      `/api/dives/${encodeURIComponent(diveId)}/photos`,
+    );
+    return res.photos;
+  },
+
+  async uploadDivePhoto(
+    diveId: string,
+    mainFile: File,
+    thumbFile?: File | null,
+    caption?: string,
+  ): Promise<DivePhoto> {
+    const form = new FormData();
+    form.append('file', mainFile);
+    if (thumbFile) form.append('thumb', thumbFile);
+    if (caption?.trim()) form.append('caption', caption.trim());
+    const res = await fetch(`/api/dives/${encodeURIComponent(diveId)}/photos`, {
+      method: 'POST',
+      credentials: 'include',
+      body: form,
+    });
+    const data = (await res.json().catch(() => ({}))) as { photo?: DivePhoto; error?: string };
+    if (!res.ok || !data.photo) {
+      throw new Error(data.error || `Photo upload failed (${res.status})`);
+    }
+    return data.photo;
+  },
+
+  getPhotoUrl(photoId: string, thumb = false): string {
+    return `/api/photos/${encodeURIComponent(photoId)}${thumb ? '?thumb=1' : ''}`;
+  },
+
+  async deleteDivePhoto(photoId: string): Promise<void> {
+    await apiJson(`/api/photos/${encodeURIComponent(photoId)}`, { method: 'DELETE' });
+  },
+
+  async analyzeDivePhoto(photoId: string): Promise<DivePhoto> {
+    const res = await apiJson<{ photo: DivePhoto }>(
+      `/api/photos/${encodeURIComponent(photoId)}/analyze`,
+      { method: 'POST' },
+    );
+    return res.photo;
+  },
+
+  async addManualSighting(
+    diveId: string,
+    input: {
+      photo_id?: string | null;
+      scientific_name: string;
+      common_name_fr?: string | null;
+      common_name_es?: string | null;
+      category?: SpeciesCategory;
+      notes?: string | null;
+    },
+  ): Promise<DiveSighting> {
+    const res = await apiJson<{ sighting: DiveSighting }>(
+      `/api/dives/${encodeURIComponent(diveId)}/sightings`,
+      { method: 'POST', body: JSON.stringify(input) },
+    );
+    return res.sighting;
+  },
+
+  async updateSighting(
+    sightingId: string,
+    patch: {
+      confirmed_by_user?: boolean;
+      notes?: string | null;
+      scientific_name?: string;
+      common_name_fr?: string | null;
+      common_name_es?: string | null;
+      category?: SpeciesCategory;
+    },
+  ): Promise<DiveSighting> {
+    const res = await apiJson<{ sighting: DiveSighting }>(
+      `/api/sightings/${encodeURIComponent(sightingId)}`,
+      { method: 'PATCH', body: JSON.stringify(patch) },
+    );
+    return res.sighting;
+  },
+
+  async deleteSighting(sightingId: string): Promise<void> {
+    await apiJson(`/api/sightings/${encodeURIComponent(sightingId)}`, { method: 'DELETE' });
+  },
+
+  async fetchSpecies(): Promise<SpeciesSummary[]> {
+    const res = await apiJson<{ species: SpeciesSummary[] }>('/api/species');
+    return res.species;
+  },
+
+  async fetchSpeciesDetail(speciesId: string): Promise<SpeciesDetail> {
+    const res = await apiJson<{ species: SpeciesDetail }>(
+      `/api/species/${encodeURIComponent(speciesId)}`,
+    );
+    return res.species;
   },
 };
