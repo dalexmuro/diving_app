@@ -2,7 +2,7 @@
 
 > **Full-Stack Dive Platform built with GenAI-assisted engineering** — Invite-only multi-user isolation, automated security & PII gates, Cloudflare edge infrastructure (Workers + D1 + R2 + Static Assets), and an offline-first, bilingual **Web PWA** installable on desktop and Android.
 
-**Journal de plongée / Diario de buceo** is a multi-user scuba diving logbook and telemetry analytics platform built around **FFESSM** standards and multi-brand dive computer imports. It parses binary `.fit` files (Suunto, Garmin) as well as `.uddf`, `.xml`, and `.sml` exports (Shearwater, Mares, Scubapro, Cressi, Aqualung/Apeks, Oceanic/Apple Watch, Subsurface), supports Suunto Cloud API OAuth2/Webhooks, enriches dives with structured logbook metadata in **Cloudflare D1**, archives raw telemetry and PDFs in **Cloudflare R2**, and delivers offline-capable consultation through a responsive, installable **Web PWA**.
+**Journal de plongée / Diario de buceo** is a multi-user scuba diving logbook and telemetry analytics platform built around **FFESSM** standards and multi-brand dive computer imports. It parses binary `.fit` files (Suunto, Garmin), `.uddf`, `.xml` (UDDF & Shearwater XML), `.ssrf` (Subsurface XML/gzip), `.sml` (Suunto DM5), and DAN `.dl7`/`.zxu` files — including automatic `.zip` archive extraction — supports Suunto Cloud API OAuth2/Webhooks, enriches dives with structured logbook metadata in **Cloudflare D1**, archives raw telemetry and PDFs in **Cloudflare R2**, and delivers offline-capable consultation through a responsive, installable **Web PWA**.
 
 ---
 
@@ -14,7 +14,7 @@
   - Complete per-user isolation across all D1 tables (`dives`, `dive_sites`, `dive_centers`, `buddies`, `dive_computers`, `gear_items`, `certifications`, `diver_profile`, `user_settings`, `suunto_tokens`, `webauthn_credentials`), per-user R2 storage prefixes (`users/<userId>/...`), and automatic **IndexedDB** cache clearing on sign-out or account switch.
   - Defaults to **French (`fr`)** for new users with full **Spanish (`es`)** parity (including pre-login language switching) and **Metric / Imperial** unit conversion.
 - **Multi-Brand Batch Dive File Importer**
-  - Batch import in **Settings** for **9 supported brands** (Suunto, Garmin, Shearwater, Mares, Scubapro, Cressi, Aqualung/Apeks, Oceanic/Apple Watch, Subsurface/Universal) with strict per-brand extension filtering (`.fit`, `.sml`, `.uddf`, `.xml`), confirmation modal, progress indicator, and bilingual brand-specific export instructions.
+  - Batch import in **Settings** for **9 supported brands** (Suunto, Garmin, Shearwater, Mares, Scubapro, Cressi, Aqualung/Apeks, Oceanic/Apple Watch, Subsurface/Universal) with strict per-brand extension filtering (`.fit`, `.sml`, `.uddf`, `.ssrf`, `.xml`, `.dl7`, `.zxu`, `.zip` auto-extraction), confirmation modal, progress indicator, and verified bilingual brand-specific export instructions.
 - **Unified Dashboard & Custom SVG Analytics**
   - Hero KPIs (total dives, total underwater time, max/average depth, longest dive, and **SAC/RMV** average excluding incomplete dives) plus a highlighted **Latest Dive** card.
   - Zero-dependency custom SVG charts: **Dives per Month** (gradient column chart), **Accumulated Underwater Hours** (smooth area chart), **Depth Distribution** (`0–12 m`, `12–20 m`, `20–30 m`, `30–40 m`, `40 m+`), **Seasonal Water Temperature** cards, and **Gas Mix** donut chart.
@@ -46,9 +46,9 @@
 | Layer | Technology |
 | :--- | :--- |
 | **Frontend (Web PWA)** | React 19, TypeScript, Vite 6, Tailwind CSS v4, `vite-plugin-pwa` (Workbox), Leaflet, `jsqr` (lazy-loaded), Lucide Icons, self-hosted IBM Plex Sans/Mono |
-| **Backend (Edge API)** | Cloudflare Workers (TypeScript), zero-dependency `.fit` binary & `.uddf`/`.xml`/`.sml` parsers, Gemini 3.5 Flash-Lite Vision REST client, Web Crypto HMAC-SHA256 30-day sliding JWT, `uqr` (SVG QR generation) |
+| **Backend (Edge API)** | Cloudflare Workers (TypeScript), zero-dependency `.fit` binary, `.uddf`/`.ssrf`/Shearwater `.xml`/`.sml`, DAN `.dl7`/`.zxu` & `.zip` parsers, Gemini 3.5 Flash-Lite Vision REST client, Web Crypto HMAC-SHA256 30-day sliding JWT, `uqr` (SVG QR generation) |
 | **Storage** | Cloudflare D1 (SQLite with 10 versioned migrations), Cloudflare R2 (per-user telemetry, photos, PDFs & SVG QR archive), IndexedDB (per-user offline read replica) |
-| **Testing & Quality** | Vitest (`29` backend + `12` web tests), ESLint, TypeScript strict (`tsc --noEmit`), `pre-commit`, Ruff, Gitleaks, Dependabot, `npm audit` |
+| **Testing & Quality** | Vitest (`33` backend + `12` web tests), ESLint, TypeScript strict (`tsc --noEmit`), `pre-commit`, Ruff, Gitleaks, Dependabot, `npm audit` |
 | **CI/CD** | GitHub Actions (`security-gates.yml` + `deploy-cloudflare.yml` via Wrangler v4) |
 
 ---
@@ -61,11 +61,11 @@ diving_app/
 │   ├── migrations/             # Authorized D1 SQL migrations (0001..0010)
 │   ├── src/
 │   │   ├── db/                 # Per-user D1 repositories (dives, photos, species, catalogs, users)
-│   │   ├── fit/                # Zero-dependency .fit binary & .uddf/.xml/.sml parsers
+│   │   ├── fit/                # Zero-dependency .fit, .uddf/.ssrf/Shearwater .xml/.sml, .dl7/.zxu & .zip parsers
 │   │   ├── middleware/         # Multi-user 30-day sliding JWT session & security header middleware
 │   │   ├── routes/             # REST API, photos/species, admin user mgmt, Google OAuth & Suunto OAuth
 │   │   └── services/           # Ascent-rate/SAC metrics, Gemini Vision species AI, FFESSM & Suunto sync
-│   └── tests/                  # Backend unit & integration tests (Vitest, 29 tests)
+│   └── tests/                  # Backend unit & integration tests (Vitest, 33 tests)
 ├── web/                        # React 19 + TypeScript + Vite Web PWA
 │   ├── public/                 # PWA icons (SVG, PNG 192/512, maskable)
 │   ├── src/

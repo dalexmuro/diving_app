@@ -56,11 +56,13 @@ Verified against real **Suunto Nautic** `.fit` exports (FIT Protocol `32`, Profi
 | `dive_gas` | `259` | `oxygen_content` (%), `helium_content` (%), `status` | Maps to Air (`21% O2`), Nitrox (`>21% O2`), or Trimix (`He > 0%`) |
 | `dive_settings` | `258` | `gf_low`, `gf_high` (e.g. `40 / 85`) | Gradient factors stored for technical reference |
 
-### 2.2 Universal `.uddf`, `.xml` & Suunto `.sml` Parser (`backend/src/fit/uddfParser.ts`)
+### 2.2 Multi-Format XML (`.uddf`, `.ssrf`, Shearwater `.xml`, `.sml`), DAN `.dl7`/`.zxu` & `.zip` Parsers
 
-Zero-dependency XML parser supporting single-dive and multi-dive files exported from **Shearwater Cloud**, **Mares**, **Scubapro LogTRAK**, **Cressi**, **Aqualung/Apeks DiverLog+**, **Oceanic+ (Apple Watch Ultra)**, **Suunto DM5 (`.sml`)**, and **Subsurface**:
+Zero-dependency parsers supporting single-dive, multi-dive, and `.zip`-archived exports across all 9 supported brands:
 
-- Extracts start timestamps, dive duration, max/average depth, min/average temperature (auto-converting Kelvin `> 100` to Celsius), gas mix (`O2%` / `He%`), tank pressures, site name, computer model, and full depth/temperature/pressure waypoint series.
+- **XML Parser (`backend/src/fit/uddfParser.ts`):** Handles standard **UDDF** (`.uddf`), **Subsurface XML / `.ssrf`** (including gzipped `.ssrf` auto-decompression, `<divesites>`, `<cylinder>`, and `<sample>` telemetry), **Shearwater XML** (`<diveLog>` / `<diveLogRecord>` with automatic Metric/Imperial conversion and GF values), and legacy **Suunto DM5 `.sml`**.
+- **DAN DL7 / ZXU Parser (`backend/src/fit/dl7Parser.ts`):** Parses pipe-delimited `ZDH` / `ZDP{...ZDP}` dive files exported by **Aqualung/Apeks DiverLog+** and **Shearwater Cloud** (handling Metric/Imperial headers, fractional-minute sample timestamps, depths, temperatures, and tank pressures).
+- **ZIP Archive Extractor (`backend/src/fit/zipExtractor.ts`):** Transparently unpacks stored and deflated `.zip` files (such as **Garmin Connect Web** exports or multi-file batches) using the native Web Streams `DecompressionStream('deflate-raw')` API with entry-count and 50 MB decompression-bomb guards, skipping `__MACOSX/` metadata.
 - Computes deterministic per-dive SHA-256 hashes for deduplication and archives raw files in R2 under `users/<userId>/imports/<ext>/<hash>.<ext>`.
 
 ### 2.3 Known Telemetry Gaps & Mitigations
@@ -156,7 +158,7 @@ Configured in [`.pre-commit-config.yaml`](../.pre-commit-config.yaml) and [`.git
 
 ## 6. Testing Strategy
 
-- **Backend (`backend/tests/` — 29 tests across 9 suites):** Schema migrations (`0001`–`0010`), `.fit` binary parser, `.uddf`/`.xml`/`.sml` parser, FFESSM HTML/PDF parser, Gemini Vision species parser & sightings/species API (with multi-user isolation), ascent-rate & SAC/Nitrox calculators, JWT/Google OAuth/WebAuthn auth, security & `Cache-Control` headers, and API + photo R2 CRUD + non-destructive Suunto sync + full multi-user isolation & admin lifecycle tests.
+- **Backend (`backend/tests/` — 33 tests across 9 suites):** Schema migrations (`0001`–`0010`), `.fit` binary parser, `.uddf`/`.ssrf`/Shearwater `.xml`/`.sml` parser, DAN `.dl7`/`.zxu` parser, `.zip` archive extractor, FFESSM HTML/PDF parser, Gemini Vision species parser & sightings/species API (with multi-user isolation), ascent-rate & SAC/Nitrox calculators, JWT/Google OAuth/WebAuthn auth, security & `Cache-Control` headers, and API + photo R2 CRUD + non-destructive Suunto sync + full multi-user isolation & admin lifecycle tests.
 - **Web PWA (`web/tests/` — 12 tests across 5 suites):** Metric/Imperial conversions, FR/ES translation key parity, calculators & cumulative hours series, `O(log N)` profile geometry + multi-criteria logbook filtering + species catalog search/filtering, and IndexedDB offline cache.
 
 ---
@@ -172,6 +174,7 @@ Configured in [`.pre-commit-config.yaml`](../.pre-commit-config.yaml) and [`.git
 - **Stage 10 (Profile, FFESSM Sync & Chart Polish):** Migrations `0005`–`0008` (comfort & mood fields, certification PDFs, diver profile, FFESSM `InfoLicencie` read-only sync with automatic `uqr` SVG QR generation and PDF attestation parsing), ascent-ordered deco stop cards with 1-click presets, FFESSM depth buckets (`0–12m`, `12–20m`, `20–30m`, `30–40m`, `40m+`), interactive zoom/pan + 2D closest-segment scrubbing on `DiveProfileChart`, and dedicated `403 Unauthorized` screen.
 - **Stage 11 (Multi-Brand Importer & Multi-User Platform):** Zero-dependency `.uddf`/`.xml`/`.sml` parser + 9-brand batch importer in Settings with brand-specific export instructions; migration `0009_multi_user.sql` with `users` table, strict per-user D1/R2/WebAuthn/IndexedDB isolation, Admin User Management UI, client-side QR screenshot license linking (`jsqr`), license & certification PDF replacement, pre-login language switching, French (`fr`) default for new users, and 30-day sliding sessions.
 - **Stage 12 (Underwater Photos & AI Marine Species Identification):** Migration `0010_photos_and_species.sql` (`dive_photos`, `species_catalog`, `dive_species_sightings`), per-user R2 photo & thumbnail endpoints, browser-side WebP compression (`imageCompress.ts`), Gemini 3.5 Flash-Lite Vision service (`speciesVision.ts`) with dive site/depth context and structured JSON output, `DivePhotosSection` gallery/lightbox + non-destructive re-analysis (preserving user-confirmed sightings while replacing unconfirmed AI suggestions) with `Analyzed by AI` badge & compact re-run button, and searchable **Species / Espèces** catalog page (`SpeciesPage.tsx`) with sighting KPIs, site breakdowns, and direct dive links.
+- **Stage 13 (Multi-Brand Importer Format Expansion & Mobile Nav Polish):** Added zero-dependency `.zip` archive extraction (`zipExtractor.ts`), Subsurface `.ssrf` (plain & gzipped) + Shearwater `.xml` (metric & imperial) parsing in `uddfParser.ts`, and DAN `.dl7`/`.zxu` parser (`dl7Parser.ts`); verified and corrected bilingual `(i)` export instructions across all 9 brands in `SettingsPage.tsx`; streamlined mobile navigation to a single-row 5-slot bottom bar (`Accueil`, `Carnet`, `Sites`, `Espèces`, `Plus`) with a `More` bottom sheet.
 
 ---
 
@@ -180,7 +183,7 @@ Configured in [`.pre-commit-config.yaml`](../.pre-commit-config.yaml) and [`.git
 This application was built end-to-end with **Generative AI (agentic engineering)** paired with deterministic quality and security controls following [`coding_agent_development_workflow.md`](../coding_agent_development_workflow.md):
 
 - **Human-in-the-Loop Release Control:** All product decisions, architecture approvals, database reconciliations, and Git commits/pushes are explicitly reviewed and executed by the repository owner.
-- **Deterministic Verification Loop:** Every change is validated automatically through TypeScript strict checking, ESLint, Ruff, `36` unit/integration tests (`25` backend + `11` web), PWA build verification, SCA (`npm audit`), Gitleaks, and custom staging-area PII/secret inspection.
+- **Deterministic Verification Loop:** Every change is validated automatically through TypeScript strict checking, ESLint, Ruff, `45` unit/integration tests (`33` backend + `12` web), PWA build verification, SCA (`npm audit`), Gitleaks, and custom staging-area PII/secret inspection.
 - **Living Documentation Discipline:** Architecture diagrams, trade-offs, protocol specs, and the stage-by-stage changelog are synchronized with the actual codebase at each milestone and feature branch.
 
 ---
@@ -189,7 +192,7 @@ This application was built end-to-end with **Generative AI (agentic engineering)
 
 | Category | Status | Evidence |
 | :--- | :---: | :--- |
-| **Functionality** | Passed | Multi-user accounts + Admin User Management, strict D1/R2/IndexedDB isolation, `.fit` + `.uddf`/`.xml`/`.sml` 9-brand batch importer with export instructions, Suunto Cloud API sync, Google Sign-In (30-day sliding session), unified Dashboard with SVG charts, FFESSM Logbook + multi-filter drawer, read-first Dive Detail with zoomable/pannable DM5 profile chart & underwater photo gallery + AI species identification (Gemini 3.5 Flash-Lite), searchable Species catalog, view-only Sites map, FFESSM read-only Profile with URL/local-QR setup & PDF upload/replace, Equipment catalogs, Nitrox/SAC calculators, FR (default) / ES, Metric / Imperial. |
-| **Quality & Testing** | Passed | `29/29` Backend tests + `12/12` Web tests passing; `eslint` and `tsc --noEmit` passing with `0` errors across both packages; PWA production build verified (`dist/sw.js` + `manifest.webmanifest`). |
+| **Functionality** | Passed | Multi-user accounts + Admin User Management, strict D1/R2/IndexedDB isolation, `.fit` + `.uddf`/`.ssrf`/Shearwater `.xml`/`.sml`/`.dl7`/`.zxu`/`.zip` 9-brand batch importer with verified export instructions, Suunto Cloud API sync, Google Sign-In (30-day sliding session), unified Dashboard with SVG charts, FFESSM Logbook + multi-filter drawer, read-first Dive Detail with zoomable/pannable DM5 profile chart & underwater photo gallery + AI species identification (Gemini 3.5 Flash-Lite), searchable Species catalog, view-only Sites map, FFESSM read-only Profile with URL/local-QR setup & PDF upload/replace, Equipment catalogs, Nitrox/SAC calculators, FR (default) / ES, Metric / Imperial. |
+| **Quality & Testing** | Passed | `33/33` Backend tests + `12/12` Web tests passing; `eslint` and `tsc --noEmit` passing with `0` errors across both packages; PWA production build verified (`dist/sw.js` + `manifest.webmanifest`). |
 | **Security & SCA** | Passed | `pre-commit` hooks, `check_staged_security.py --all-tracked` (`115` files passed), Gitleaks scan (`0` leaks), `npm audit --omit=dev --audit-level=high`. |
 | **Public-Repo Hygiene** | Passed | Zero local `file:///` paths, zero personal domains/emails/account IDs in tracked docs, `.env.example` sanitized, `local-data/` and `notas/` strictly gitignored. |

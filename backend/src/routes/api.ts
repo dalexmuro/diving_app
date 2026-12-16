@@ -11,8 +11,10 @@ import {
   type SpeciesCategory,
   type UserSettingsRecord,
 } from '../db/repository';
+import { parseDl7Dives } from '../fit/dl7Parser';
 import { parseSuuntoFit } from '../fit/parser';
 import { parseUddfOrSmlDives } from '../fit/uddfParser';
+import { extractDiveFilesFromZip } from '../fit/zipExtractor';
 import {
   type AuthEnv,
   OAUTH_STATE_COOKIE_NAME,
@@ -276,7 +278,7 @@ export async function handleApiRoutes(params: {
     }
   }
 
-  // --- Multi-Format Dive File Import (.fit, .uddf, .xml, .sml) ---
+  // --- Multi-Format Dive File Import (.fit, .uddf, .xml, .sml, .ssrf, .dl7, .zxu, .zip) ---
   if (method === 'POST' && path === '/api/dives/import-file') {
     const contentType = request.headers.get('Content-Type') || '';
     if (!contentType.includes('multipart/form-data')) {
@@ -293,26 +295,37 @@ export async function handleApiRoutes(params: {
     if (bytes.byteLength === 0) {
       return Response.json({ error: 'Empty file' }, { status: 400 });
     }
-    const lowerName = file.name.toLowerCase();
-    try {
-      if (lowerName.endsWith('.fit')) {
-        const res = await ingestFitBytes({ repo, bucket, fitBytes: bytes });
-        return Response.json(
-          {
-            ok: true,
-            imported: res.created ? 1 : 0,
-            skipped: res.created ? 0 : 1,
-            totalParsed: 1,
-            diveIds: [res.diveId],
-          },
-          { status: res.created ? 201 : 200 },
-        );
+
+    const importSinglePayload = async (
+      fileName: string,
+      payload: Uint8Array,
+    ): Promise<{ imported: number; skipped: number; totalParsed: number; diveIds: string[] }> => {
+      const lower = fileName.toLowerCase();
+      if (lower.endsWith('.fit')) {
+        const res = await ingestFitBytes({ repo, bucket, fitBytes: payload });
+        return {
+          imported: res.created ? 1 : 0,
+          skipped: res.created ? 0 : 1,
+          totalParsed: 1,
+          diveIds: [res.diveId],
+        };
       }
-      if (lowerName.endsWith('.uddf') || lowerName.endsWith('.xml') || lowerName.endsWith('.sml')) {
-        const dives = await parseUddfOrSmlDives(bytes, file.name, brand);
-        const ext = lowerName.endsWith('.sml') ? 'sml' : lowerName.endsWith('.uddf') ? 'uddf' : 'xml';
+      if (
+        lower.endsWith('.uddf') ||
+        lower.endsWith('.xml') ||
+        lower.endsWith('.sml') ||
+        lower.endsWith('.ssrf')
+      ) {
+        const dives = await parseUddfOrSmlDives(payload, fileName, brand);
+        const ext = lower.endsWith('.sml')
+          ? 'sml'
+          : lower.endsWith('.ssrf')
+            ? 'ssrf'
+            : lower.endsWith('.uddf')
+              ? 'uddf'
+              : 'xml';
         const r2Key = `${r2Prefix}/imports/${ext}/${dives[0].fitHash}.${ext}`;
-        await bucket.put(r2Key, bytes, { httpMetadata: { contentType: 'application/xml' } });
+        await bucket.put(r2Key, payload, { httpMetadata: { contentType: 'application/xml' } });
         let imported = 0;
         let skipped = 0;
         const diveIds: string[] = [];
@@ -322,12 +335,59 @@ export async function handleApiRoutes(params: {
           if (res.created) imported++;
           else skipped++;
         }
+        return { imported, skipped, totalParsed: dives.length, diveIds };
+      }
+      if (lower.endsWith('.dl7') || lower.endsWith('.zxu')) {
+        const dives = await parseDl7Dives(payload, brand);
+        const ext = lower.endsWith('.zxu') ? 'zxu' : 'dl7';
+        const r2Key = `${r2Prefix}/imports/${ext}/${dives[0].fitHash}.${ext}`;
+        await bucket.put(r2Key, payload, { httpMetadata: { contentType: 'text/plain' } });
+        let imported = 0;
+        let skipped = 0;
+        const diveIds: string[] = [];
+        for (const parsed of dives) {
+          const res = await repo.upsertFromTelemetry({ parsed, fitR2Key: r2Key });
+          diveIds.push(res.diveId);
+          if (res.created) imported++;
+          else skipped++;
+        }
+        return { imported, skipped, totalParsed: dives.length, diveIds };
+      }
+      throw new Error(`Unsupported file format: ${fileName}`);
+    };
+
+    const lowerName = file.name.toLowerCase();
+    try {
+      if (lowerName.endsWith('.zip')) {
+        const entries = await extractDiveFilesFromZip(bytes);
+        if (entries.length === 0) {
+          return Response.json(
+            { error: 'No supported dive files found inside ZIP archive' },
+            { status: 400 },
+          );
+        }
+        let imported = 0;
+        let skipped = 0;
+        let totalParsed = 0;
+        const diveIds: string[] = [];
+        for (const entry of entries) {
+          const res = await importSinglePayload(entry.name, entry.bytes);
+          imported += res.imported;
+          skipped += res.skipped;
+          totalParsed += res.totalParsed;
+          diveIds.push(...res.diveIds);
+        }
         return Response.json(
-          { ok: true, imported, skipped, totalParsed: dives.length, diveIds },
+          { ok: true, imported, skipped, totalParsed, diveIds },
           { status: imported > 0 ? 201 : 200 },
         );
       }
-      return Response.json({ error: `Unsupported file format: ${file.name}` }, { status: 400 });
+
+      const res = await importSinglePayload(file.name, bytes);
+      return Response.json(
+        { ok: true, ...res },
+        { status: res.imported > 0 ? 201 : 200 },
+      );
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to parse dive file';
       return Response.json({ error: message }, { status: 400 });
