@@ -2,13 +2,16 @@ import {
   Backpack,
   BookOpen,
   Calculator,
+  ChevronRight,
   Compass,
   Fish,
   LayoutDashboard,
+  Menu,
   Settings,
   User,
   Wifi,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { type ReactNode, useEffect, useState } from 'react';
 import { usePreferences } from '../i18n/I18nContext';
@@ -56,12 +59,32 @@ export function AppShell({
 }: AppShellProps) {
   const { t } = usePreferences();
   const keyboardOpen = useVirtualKeyboardOpen();
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
 
-  const primaryTabs: Array<{ id: AppView; label: string; icon: typeof LayoutDashboard }> = [
-    { id: 'dashboard', label: t('navDashboard'), icon: LayoutDashboard },
-    { id: 'logbook', label: t('navLogbook'), icon: BookOpen },
-    { id: 'sites', label: t('navSites'), icon: Compass },
-    { id: 'species', label: t('navSpecies'), icon: Fish },
+  useEffect(() => {
+    if (!moreMenuOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMoreMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [moreMenuOpen]);
+
+  const primaryTabs: Array<{
+    id: AppView;
+    label: string;
+    shortLabel: string;
+    icon: typeof LayoutDashboard;
+  }> = [
+    {
+      id: 'dashboard',
+      label: t('navDashboard'),
+      shortLabel: t('navDashboardShort'),
+      icon: LayoutDashboard,
+    },
+    { id: 'logbook', label: t('navLogbook'), shortLabel: t('navLogbook'), icon: BookOpen },
+    { id: 'sites', label: t('navSites'), shortLabel: t('navSites'), icon: Compass },
+    { id: 'species', label: t('navSpecies'), shortLabel: t('navSpecies'), icon: Fish },
   ];
 
   const secondaryTabs: Array<{ id: AppView; label: string; icon: typeof Backpack }> = [
@@ -75,6 +98,7 @@ export function AppShell({
   ];
 
   const mobileUtilityTabs = [...secondaryTabs, ...accountTabs];
+  const isMoreActive = mobileUtilityTabs.some((item) => item.id === activeView);
 
   const isPrimaryActive = (id: AppView) =>
     activeView === id ||
@@ -274,30 +298,6 @@ export function AppShell({
               <span className="sm:hidden">{isOffline ? t('offlineShort') : t('onlineShort')}</span>
               <span className="hidden sm:inline">{isOffline ? t('offlineMode') : t('onlineSynced')}</span>
             </span>
-
-            {/* Mobile secondary utility buttons (44px touch targets on coarse pointers) */}
-            <div className="flex items-center gap-0.5 sm:hidden">
-              {mobileUtilityTabs.map((item) => {
-                const Icon = item.icon;
-                const active = activeView === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    aria-label={item.label}
-                    aria-current={active ? 'page' : undefined}
-                    onClick={() => onNavigate(item.id)}
-                    className={`touch-target flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-sky-600 text-white'
-                        : 'text-slate-600 hover:bg-slate-100 active:bg-slate-200/70'
-                    }`}
-                  >
-                    <Icon className="w-4 h-4" />
-                  </button>
-                );
-              })}
-            </div>
           </div>
         </header>
 
@@ -312,11 +312,77 @@ export function AppShell({
         </main>
       </div>
 
-      {/* Mobile Bottom Primary Navigation (< 640px) — safe-area aware, auto-hidden when IME keyboard opens */}
+      {/* Mobile "More" Bottom Sheet Drawer (< 640px) — clear full-label navigation for secondary & account pages */}
+      {moreMenuOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('navMore')}
+          onClick={() => setMoreMenuOpen(false)}
+          className="sm:hidden fixed inset-0 z-40 bg-slate-950/60 backdrop-blur-xs flex items-end"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full rounded-t-2xl bg-white border-t border-slate-200 shadow-2xl p-4 pb-[max(1.25rem,var(--safe-bottom))] space-y-3"
+          >
+            <div className="flex items-center justify-between px-1 pb-2 border-b border-slate-100">
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-slate-900">{t('navMore')}</p>
+                {userEmail && <p className="text-xs text-slate-500 truncate">{userEmail}</p>}
+              </div>
+              <button
+                type="button"
+                aria-label={t('cancel')}
+                onClick={() => setMoreMenuOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              {mobileUtilityTabs.map((item) => {
+                const Icon = item.icon;
+                const active = activeView === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-current={active ? 'page' : undefined}
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      onNavigate(item.id);
+                    }}
+                    className={`w-full flex items-center justify-between gap-3 rounded-xl px-3.5 py-3 text-sm font-medium transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-sky-50 text-sky-900 border border-sky-200'
+                        : 'text-slate-800 hover:bg-slate-50 active:bg-slate-100 border border-transparent'
+                    }`}
+                  >
+                    <span className="flex items-center gap-3 min-w-0">
+                      <span
+                        className={`w-8 h-8 rounded-lg inline-flex items-center justify-center shrink-0 ${
+                          active ? 'bg-sky-600 text-white' : 'bg-sky-50 text-sky-700'
+                        }`}
+                      >
+                        <Icon className="w-4 h-4" />
+                      </span>
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Bottom Primary Navigation (< 640px) — single 5-column row, short non-truncating labels */}
       {!hideBottomBar && (
         <nav
           aria-label="Mobile Primary"
-          className="sm:hidden fixed bottom-0 inset-x-0 z-20 bg-[#0b192c] text-slate-300 border-t border-slate-800 pb-[var(--safe-bottom)] pl-[var(--safe-left)] pr-[var(--safe-right)] grid grid-cols-3 select-none"
+          className="sm:hidden fixed bottom-0 inset-x-0 z-20 bg-[#0b192c] text-slate-300 border-t border-slate-800 pb-[var(--safe-bottom)] pl-[var(--safe-left)] pr-[var(--safe-right)] grid grid-cols-5 select-none"
         >
           {primaryTabs.map((item) => {
             const Icon = item.icon;
@@ -326,16 +392,31 @@ export function AppShell({
                 key={item.id}
                 type="button"
                 aria-current={active ? 'page' : undefined}
-                onClick={() => onNavigate(item.id)}
-                className={`flex flex-col items-center justify-center gap-1 min-h-14 py-1.5 text-[11px] font-medium transition-colors cursor-pointer active:bg-slate-800/70 ${
+                onClick={() => {
+                  setMoreMenuOpen(false);
+                  onNavigate(item.id);
+                }}
+                className={`flex flex-col items-center justify-center gap-1 min-h-14 py-1.5 px-0.5 text-[11px] font-medium leading-none transition-colors cursor-pointer active:bg-slate-800/70 ${
                   active ? 'text-sky-400' : 'text-slate-300'
                 }`}
               >
-                <Icon className="w-5 h-5" />
-                <span className="truncate max-w-[80px]">{item.label}</span>
+                <Icon className="w-5 h-5 shrink-0" />
+                <span className="whitespace-nowrap">{item.shortLabel}</span>
               </button>
             );
           })}
+          <button
+            type="button"
+            aria-expanded={moreMenuOpen}
+            aria-current={isMoreActive ? 'page' : undefined}
+            onClick={() => setMoreMenuOpen((prev) => !prev)}
+            className={`flex flex-col items-center justify-center gap-1 min-h-14 py-1.5 px-0.5 text-[11px] font-medium leading-none transition-colors cursor-pointer active:bg-slate-800/70 ${
+              isMoreActive || moreMenuOpen ? 'text-sky-400' : 'text-slate-300'
+            }`}
+          >
+            <Menu className="w-5 h-5 shrink-0" />
+            <span className="whitespace-nowrap">{t('navMore')}</span>
+          </button>
         </nav>
       )}
     </div>

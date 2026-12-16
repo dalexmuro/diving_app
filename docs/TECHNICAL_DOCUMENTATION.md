@@ -102,7 +102,7 @@ Dives missing pressure or tank volume are **automatically excluded** from the gl
 
 ### 3.4 Navigation & Modules
 
-- **Primary Tabs (3-tier adaptive: mobile bottom bar, tablet rail, desktop sidebar):**
+- **Primary Tabs (3-tier adaptive: single-row 5-tab mobile bottom bar with *More* bottom sheet for secondary/account pages, tablet rail, desktop sidebar):**
   - `Dashboard`: KPI cards, Latest Dive highlight, and custom SVG charts (Dives per Month, Accumulated Hours, FFESSM Depth Distribution `0–12m` / `12–20m` / `20–30m` / `30–40m` / `40m+`, Seasonal Temperature + Gas Donut).
   - `Logbook` (*Carnet / Bitácora*): FFESSM-inspired airy dive cards with collapsible multi-criteria filter panel.
   - `Sites` (*Sites / Sitios*): View-only fixed OpenStreetMap/Leaflet map with DOM markers, smooth zoom, clickable popups, and independently scrollable site cards expanding inline to open dives.
